@@ -1,0 +1,6 @@
+{
+  "name": "DataClean AI",
+  "description": "AI-powered data entry, extraction, and spreadsheet cleaning workspace with credit management, verified referrals, and admin controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

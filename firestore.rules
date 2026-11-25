@@ -1,0 +1,627 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0: Global Default-Deny Catch-All Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Phase 3: Reusable Hardened Global Primitives
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'bipashhansda91@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidReferralCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 12 && code.matches('^[A-Z0-9]{6,12}$');
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() >= 3 && email.size() <= 254;
+    }
+
+    // =========================================================================
+    // Phase 4: Validation Blueprints (Anti-Update-Gap Helpers)
+    // =========================================================================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'photoURL', 'role', 'plan',
+        'credits', 'totalProjectsCreated', 'referralCode', 'referredBy',
+        'referralCount', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'photoURL', 'role', 'plan',
+        'credits', 'totalProjectsCreated', 'referralCode', 'referredBy',
+        'referralCount', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) && data.uid == userId &&
+      isValidEmail(data.email) &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+      data.photoURL is string && data.photoURL.size() <= 500 &&
+      data.role is string && data.role in ['user', 'admin'] &&
+      data.plan is string && data.plan in ['free', 'pro', 'enterprise'] &&
+      data.credits is int && data.credits >= 0 && data.credits <= 100000 &&
+      data.totalProjectsCreated is int && data.totalProjectsCreated >= 0 && data.totalProjectsCreated <= 100000 &&
+      isValidReferralCode(data.referralCode) &&
+      data.referredBy is string && data.referredBy.size() <= 128 &&
+      (data.referredBy == '' || isValidId(data.referredBy)) &&
+      data.referralCount is int && data.referralCount >= 0 && data.referralCount <= 100000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidReferralCodeIndex(data, code) {
+      return data.keys().hasAll(['code', 'referrerUid', 'referrerName', 'createdAt']) &&
+      data.keys().hasOnly(['code', 'referrerUid', 'referrerName', 'createdAt']) &&
+      isValidReferralCode(data.code) && data.code == code &&
+      isValidId(data.referrerUid) &&
+      data.referrerName is string && data.referrerName.size() >= 1 && data.referrerName.size() <= 60 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidReferralRecord(data, refereeUid) {
+      return data.keys().hasAll([
+        'refereeUid', 'refereeEmail', 'referrerUid', 'referralCode',
+        'creditsAwarded', 'status', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'refereeUid', 'refereeEmail', 'referrerUid', 'referralCode',
+        'creditsAwarded', 'status', 'createdAt'
+      ]) &&
+      isValidId(data.refereeUid) && data.refereeUid == refereeUid &&
+      isValidEmail(data.refereeEmail) &&
+      isValidId(data.referrerUid) &&
+      data.referrerUid != data.refereeUid &&
+      isValidReferralCode(data.referralCode) &&
+      data.creditsAwarded is int && data.creditsAwarded == 2 &&
+      data.status is string && data.status == 'verified' &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidProject(data, projectId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'description', 'mode', 'status',
+        'columns', 'rawRowCount', 'cleanedRowCount', 'issuesFixedCount',
+        'rawDataPreview', 'cleanedRows', 'cleaningSummary',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'description', 'mode', 'status',
+        'columns', 'rawRowCount', 'cleanedRowCount', 'issuesFixedCount',
+        'rawDataPreview', 'cleanedRows', 'cleaningSummary',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) && data.id == projectId &&
+      isValidId(data.ownerId) &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+      data.description is string && data.description.size() <= 500 &&
+      data.mode is string && data.mode in ['clean', 'extract'] &&
+      data.status is string && data.status in ['active', 'completed', 'archived'] &&
+      data.columns is list && data.columns.size() <= 30 &&
+      (data.columns.size() == 0 || (data.columns[0] is string && data.columns[0].size() <= 80)) &&
+      data.rawRowCount is int && data.rawRowCount >= 0 && data.rawRowCount <= 100000 &&
+      data.cleanedRowCount is int && data.cleanedRowCount >= 0 && data.cleanedRowCount <= 100000 &&
+      data.issuesFixedCount is int && data.issuesFixedCount >= 0 && data.issuesFixedCount <= 100000 &&
+      data.rawDataPreview is string && data.rawDataPreview.size() <= 50000 &&
+      data.cleanedRows is list && data.cleanedRows.size() <= 200 &&
+      (data.cleanedRows.size() == 0 || data.cleanedRows[0] is map) &&
+      data.cleaningSummary is string && data.cleaningSummary.size() <= 2000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+      data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+      isValidId(data.uid) && data.uid == userId &&
+      isValidEmail(data.email) &&
+      isValidId(data.grantedBy) &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll([
+        'id', 'actorUid', 'targetUid', 'action', 'details', 'creditDelta', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'actorUid', 'targetUid', 'action', 'details', 'creditDelta', 'createdAt'
+      ]) &&
+      isValidId(data.id) && data.id == logId &&
+      isValidId(data.actorUid) &&
+      isValidId(data.targetUid) &&
+      data.action is string && data.action in [
+        'project_created', 'referral_verified', 'admin_credit_grant',
+        'admin_plan_change', 'admin_role_change'
+      ] &&
+      data.details is string && data.details.size() >= 1 && data.details.size() <= 300 &&
+      data.creditDelta is int && data.creditDelta >= -1000 && data.creditDelta <= 10000 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidProjectFile(data, projectId, fileId) {
+      return data.keys().hasAll([
+        'id', 'projectId', 'ownerId', 'fileName', 'fileType', 'mimeType',
+        'fileSize', 'sheetNames', 'extractedText', 'extractedRowCount',
+        'extractedColCount', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'projectId', 'ownerId', 'fileName', 'fileType', 'mimeType',
+        'fileSize', 'sheetNames', 'extractedText', 'extractedRowCount',
+        'extractedColCount', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) && data.id == fileId &&
+      isValidId(data.projectId) && data.projectId == projectId &&
+      isValidId(data.ownerId) &&
+      data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200 &&
+      data.fileType is string && data.fileType in ['pdf', 'doc', 'docx', 'txt', 'csv', 'xlsx', 'zip', 'json'] &&
+      data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
+      data.fileSize is int && data.fileSize >= 1 && data.fileSize <= 10485760 &&
+      data.sheetNames is list && data.sheetNames.size() <= 20 &&
+      (data.sheetNames.size() == 0 || (data.sheetNames[0] is string && data.sheetNames[0].size() <= 80)) &&
+      data.extractedText is string && data.extractedText.size() <= 60000 &&
+      data.extractedRowCount is int && data.extractedRowCount >= 0 && data.extractedRowCount <= 100000 &&
+      data.extractedColCount is int && data.extractedColCount >= 0 && data.extractedColCount <= 100 &&
+      data.status is string && data.status in ['uploaded', 'cleaned'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidSupportMessage(data, userId, messageId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'role', 'language', 'text', 'screenshotName',
+        'screenshotPreview', 'detectedError', 'rootCause', 'severity',
+        'stepsJson', 'flowchartJson', 'suggestedActionsJson',
+        'needsAdminEscalation', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'role', 'language', 'text', 'screenshotName',
+        'screenshotPreview', 'detectedError', 'rootCause', 'severity',
+        'stepsJson', 'flowchartJson', 'suggestedActionsJson',
+        'needsAdminEscalation', 'createdAt'
+      ]) &&
+      isValidId(data.id) && data.id == messageId &&
+      isValidId(data.ownerId) && data.ownerId == userId &&
+      data.role is string && data.role in ['user', 'assistant'] &&
+      data.language is string && data.language in ['en', 'hi', 'bn'] &&
+      data.text is string && data.text.size() <= 12000 &&
+      data.screenshotName is string && data.screenshotName.size() <= 200 &&
+      data.screenshotPreview is string && data.screenshotPreview.size() <= 90000 &&
+      data.detectedError is string && data.detectedError.size() <= 500 &&
+      data.rootCause is string && data.rootCause.size() <= 2000 &&
+      data.severity is string && data.severity in ['info', 'warning', 'critical'] &&
+      data.stepsJson is string && data.stepsJson.size() <= 12000 &&
+      data.flowchartJson is string && data.flowchartJson.size() <= 12000 &&
+      data.suggestedActionsJson is string && data.suggestedActionsJson.size() <= 6000 &&
+      data.needsAdminEscalation is bool &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidSupportTicket(data, ticketId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'userEmail', 'userName', 'language', 'subject',
+        'description', 'errorContext', 'status', 'adminResponse',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'userEmail', 'userName', 'language', 'subject',
+        'description', 'errorContext', 'status', 'adminResponse',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) && data.id == ticketId &&
+      isValidId(data.ownerId) &&
+      isValidEmail(data.userEmail) &&
+      data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+      data.language is string && data.language in ['en', 'hi', 'bn'] &&
+      data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 160 &&
+      data.description is string && data.description.size() >= 1 && data.description.size() <= 4000 &&
+      data.errorContext is string && data.errorContext.size() <= 2000 &&
+      data.status is string && data.status in ['open', 'in_review', 'resolved'] &&
+      data.adminResponse is string && data.adminResponse.size() <= 4000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection 1: /users/{userId} (PII Isolated, Atomic Credit & Referral Gates)
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        userId == request.auth.uid &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        (incoming().role == 'user' || (isBootstrappedAdmin() && incoming().role == 'admin')) &&
+        incoming().plan == 'free' &&
+        incoming().credits == 2 &&
+        incoming().totalProjectsCreated == 0 &&
+        incoming().referredBy == '' &&
+        incoming().referralCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)) &&
+        getAfter(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)).data.referrerUid == request.auth.uid;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().referralCode == existing().referralCode &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action 1: Admin override (credits, plan, role)
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['credits', 'plan', 'role', 'updatedAt'])
+          ) ||
+          // Action 2: Owner profile metadata edit (displayName, photoURL only)
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+          ) ||
+          // Action 3: Atomic Project Credit Deduction (-1 credit, +1 totalProjectsCreated)
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['credits', 'totalProjectsCreated', 'updatedAt']) &&
+            existing().credits >= 1 &&
+            incoming().credits == existing().credits - 1 &&
+            incoming().totalProjectsCreated == existing().totalProjectsCreated + 1
+          ) ||
+          // Action 4: Atomic Referral Reward (+2 credits, +1 referralCount on referrer's doc)
+          (
+            request.auth.uid != userId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['credits', 'referralCount', 'updatedAt']) &&
+            incoming().credits == existing().credits + 2 &&
+            incoming().referralCount == existing().referralCount + 1 &&
+            !exists(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == userId
+          ) ||
+          // Action 5: Atomic Referee Binding (sets referredBy exactly once from empty string)
+          (
+            isOwner(userId) &&
+            existing().referredBy == '' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['referredBy', 'updatedAt']) &&
+            incoming().referredBy != '' &&
+            incoming().referredBy != request.auth.uid &&
+            !exists(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == incoming().referredBy
+          )
+        );
+
+      allow delete: if false;
+
+      // Private per-user AI Smart Support conversation history (strict owner-only)
+      match /supportMessages/{messageId} {
+        allow get: if isValidId(userId) && isValidId(messageId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(messageId) &&
+          isOwner(userId) &&
+          isValidSupportMessage(incoming(), userId, messageId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(messageId) &&
+          isOwner(userId);
+      }
+    }
+
+    // =========================================================================
+    // Collection 1B: /supportTickets/{ticketId} (Contact Admin Escalations)
+    // =========================================================================
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if isBootstrappedAdmin() || (
+        isSignedIn() && resource.data.ownerId == request.auth.uid
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(ticketId) &&
+        isValidSupportTicket(incoming(), ticketId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().userEmail == request.auth.token.email &&
+        incoming().status == 'open' &&
+        incoming().adminResponse == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(ticketId) &&
+        isAdmin() &&
+        isValidSupportTicket(incoming(), ticketId) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().userEmail == existing().userEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminResponse', 'updatedAt']);
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(ticketId) &&
+        (isAdmin() || existing().ownerId == request.auth.uid);
+    }
+
+    // =========================================================================
+    // Collection 2: /referralCodes/{code} (Non-PII Exact Lookup Only, No Listing)
+    // =========================================================================
+    match /referralCodes/{code} {
+      allow get: if isSignedIn() && isValidReferralCode(code);
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidReferralCode(code) &&
+        isValidReferralCodeIndex(incoming(), code) &&
+        incoming().referrerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        !exists(/databases/$(database)/documents/referralCodes/$(code));
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidReferralCode(code);
+    }
+
+    // =========================================================================
+    // Collection 3: /referrals/{refereeUid} (Idempotent Key Prevents Duplicates)
+    // =========================================================================
+    match /referrals/{refereeUid} {
+      allow get: if isValidId(refereeUid) && (
+        isAdmin() ||
+        isOwner(refereeUid) ||
+        (isSignedIn() && existing().referrerUid == request.auth.uid)
+      );
+      allow list: if isBootstrappedAdmin() || (
+        isSignedIn() && (
+          resource.data.referrerUid == request.auth.uid ||
+          resource.data.refereeUid == request.auth.uid
+        )
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(refereeUid) &&
+        isValidReferralRecord(incoming(), refereeUid) &&
+        refereeUid == request.auth.uid &&
+        incoming().refereeUid == request.auth.uid &&
+        incoming().refereeEmail == request.auth.token.email &&
+        incoming().referrerUid != request.auth.uid &&
+        incoming().createdAt == request.time &&
+        !exists(/databases/$(database)/documents/referrals/$(refereeUid)) &&
+        exists(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)) &&
+        get(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)).data.referrerUid == incoming().referrerUid &&
+        exists(/databases/$(database)/documents/users/$(incoming().referrerUid)) &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.referredBy == '' &&
+        getAfter(/databases/$(database)/documents/users/$(incoming().referrerUid)).data.credits ==
+          get(/databases/$(database)/documents/users/$(incoming().referrerUid)).data.credits + 2 &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.referredBy == incoming().referrerUid;
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // Collection 4: /projects/{projectId} (Backend Credit Limit Enforcement)
+    // =========================================================================
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if isBootstrappedAdmin() || (
+        isSignedIn() && resource.data.ownerId == request.auth.uid
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(projectId) &&
+        isValidProject(incoming(), projectId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status in ['active', 'completed'] &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.credits >= 1 &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.credits ==
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.credits - 1 &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.totalProjectsCreated ==
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.totalProjectsCreated + 1;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(projectId) &&
+        isValidProject(incoming(), projectId) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action 1: Admin override (can restore archived projects or edit status)
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'name', 'description', 'updatedAt'])
+          ) ||
+          // Action 2: Owner updates project data / AI cleaning results (blocked once archived)
+          (
+            existing().ownerId == request.auth.uid &&
+            existing().status != 'archived' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'status', 'columns', 'rawRowCount',
+              'cleanedRowCount', 'issuesFixedCount', 'rawDataPreview',
+              'cleanedRows', 'cleaningSummary', 'updatedAt'
+            ])
+          ) ||
+          // Action 3: Authorized owner explicitly reopens an archived project (status-only transition)
+          (
+            existing().ownerId == request.auth.uid &&
+            existing().status == 'archived' &&
+            incoming().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(projectId) &&
+        (isAdmin() || existing().ownerId == request.auth.uid);
+
+      // Subcollection: /projects/{projectId}/files/{fileId} (Master Gate Enforced)
+      match /files/{fileId} {
+        allow get: if isValidId(projectId) && isValidId(fileId) && (
+          isAdmin() || (
+            isSignedIn() &&
+            existing().ownerId == request.auth.uid &&
+            get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid
+          )
+        );
+
+        allow list: if isBootstrappedAdmin() || (
+          isSignedIn() &&
+          resource.data.ownerId == request.auth.uid
+        );
+
+        allow create: if isVerifiedUser() &&
+          isValidId(projectId) &&
+          isValidId(fileId) &&
+          isValidProjectFile(incoming(), projectId, fileId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/projects/$(projectId)) &&
+          get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid &&
+          get(/databases/$(database)/documents/projects/$(projectId)).data.status != 'archived';
+
+        allow update: if isVerifiedUser() &&
+          isValidId(projectId) &&
+          isValidId(fileId) &&
+          isValidProjectFile(incoming(), projectId, fileId) &&
+          incoming().id == existing().id &&
+          incoming().projectId == existing().projectId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/projects/$(projectId)) &&
+          get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid &&
+          get(/databases/$(database)/documents/projects/$(projectId)).data.status != 'archived' &&
+          (
+            isAdmin() ||
+            (
+              existing().ownerId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(projectId) &&
+          isValidId(fileId) &&
+          (
+            isAdmin() || (
+              existing().ownerId == request.auth.uid &&
+              get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid
+            )
+          );
+      }
+    }
+
+    // =========================================================================
+    // Collection 5: /admins/{userId} (Trusted RBAC Registry)
+    // =========================================================================
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(userId) &&
+        isValidAdminRecord(incoming(), userId) &&
+        incoming().grantedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+    }
+
+    // =========================================================================
+    // Collection 6: /auditLogs/{logId} (Immutable Credit & Admin Audit Trail)
+    // =========================================================================
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().targetUid == request.auth.uid)
+      );
+      allow list: if isBootstrappedAdmin() || (
+        isSignedIn() && resource.data.targetUid == request.auth.uid
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming(), logId) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().action in ['admin_credit_grant', 'admin_plan_change', 'admin_role_change']
+          ) ||
+          (
+            incoming().action == 'project_created' &&
+            incoming().targetUid == request.auth.uid &&
+            incoming().creditDelta == -1 &&
+            getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.credits ==
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.credits - 1
+          ) ||
+          (
+            incoming().action == 'referral_verified' &&
+            incoming().targetUid != request.auth.uid &&
+            incoming().creditDelta == 2 &&
+            existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == incoming().targetUid
+          )
+        );
+
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

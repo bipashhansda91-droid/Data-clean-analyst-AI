@@ -1,0 +1,709 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account, credit balance, plan tier, and referral metadata.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified user email address.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional avatar URL.",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "description": "Account access role.",
+          "enum": ["user", "admin"]
+        },
+        "plan": {
+          "type": "string",
+          "description": "Subscription plan tier.",
+          "enum": ["free", "pro", "enterprise"]
+        },
+        "credits": {
+          "type": "integer",
+          "description": "Available project credits. New accounts start with 2."
+        },
+        "totalProjectsCreated": {
+          "type": "integer",
+          "description": "Cumulative projects created by this user."
+        },
+        "referralCode": {
+          "type": "string",
+          "description": "Unique uppercase alphanumeric referral code.",
+          "minLength": 6,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]{6,12}$"
+        },
+        "referredBy": {
+          "type": "string",
+          "description": "UID of the user who referred this account, or empty string if none.",
+          "maxLength": 128
+        },
+        "referralCount": {
+          "type": "integer",
+          "description": "Number of verified successful referrals."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of account creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last account update."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "photoURL",
+        "role",
+        "plan",
+        "credits",
+        "totalProjectsCreated",
+        "referralCode",
+        "referredBy",
+        "referralCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReferralCodeIndex": {
+      "title": "ReferralCodeIndex",
+      "description": "Non-PII lookup index mapping a referral code to its referrer UID.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Referral code matching document ID.",
+          "minLength": 6,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]{6,12}$"
+        },
+        "referrerUid": {
+          "type": "string",
+          "description": "UID of the referral code owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "referrerName": {
+          "type": "string",
+          "description": "Non-PII first name label of referrer.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of code creation."
+        }
+      },
+      "required": ["code", "referrerUid", "referrerName", "createdAt"]
+    },
+    "ReferralRecord": {
+      "title": "ReferralRecord",
+      "description": "Verified referral ledger keyed by refereeUid to prevent duplicate referrals.",
+      "type": "object",
+      "properties": {
+        "refereeUid": {
+          "type": "string",
+          "description": "UID of the referred user matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "refereeEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Email of the referred user.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "referrerUid": {
+          "type": "string",
+          "description": "UID of the referrer receiving +2 credits.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "referralCode": {
+          "type": "string",
+          "description": "Verified referral code redeemed.",
+          "minLength": 6,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]{6,12}$"
+        },
+        "creditsAwarded": {
+          "type": "integer",
+          "description": "Credits granted to referrer (strictly 2)."
+        },
+        "status": {
+          "type": "string",
+          "description": "Verification status.",
+          "enum": ["verified"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of referral verification."
+        }
+      },
+      "required": [
+        "refereeUid",
+        "refereeEmail",
+        "referrerUid",
+        "referralCode",
+        "creditsAwarded",
+        "status",
+        "createdAt"
+      ]
+    },
+    "DataProject": {
+      "title": "DataProject",
+      "description": "AI data cleaning or data entry project deducting 1 credit on creation.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Project ID matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the project owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Project title.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "description": "Short project summary.",
+          "maxLength": 500
+        },
+        "mode": {
+          "type": "string",
+          "description": "Workflow type.",
+          "enum": ["clean", "extract"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Project lifecycle status (archived is terminal for non-admins).",
+          "enum": ["active", "completed", "archived"]
+        },
+        "columns": {
+          "type": "array",
+          "description": "Bounded list of up to 30 column header names."
+        },
+        "rawRowCount": {
+          "type": "integer",
+          "description": "Count of source rows ingested."
+        },
+        "cleanedRowCount": {
+          "type": "integer",
+          "description": "Count of cleaned/extracted output rows."
+        },
+        "issuesFixedCount": {
+          "type": "integer",
+          "description": "Count of data anomalies resolved."
+        },
+        "rawDataPreview": {
+          "type": "string",
+          "description": "Source CSV or unstructured text preview.",
+          "maxLength": 50000
+        },
+        "cleanedRows": {
+          "type": "array",
+          "description": "Bounded list of up to 200 structured row maps."
+        },
+        "cleaningSummary": {
+          "type": "string",
+          "description": "AI summary of cleaning or extraction changes.",
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of project creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last project update."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "description",
+        "mode",
+        "status",
+        "columns",
+        "rawRowCount",
+        "cleanedRowCount",
+        "issuesFixedCount",
+        "rawDataPreview",
+        "cleanedRows",
+        "cleaningSummary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted RBAC document designating platform administrators.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Admin Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Admin email address.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "grantedBy": {
+          "type": "string",
+          "description": "UID of admin who granted privileges.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of admin grant."
+        }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable ledger of credit deductions, referral awards, and admin overrides.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Log ID matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUid": {
+          "type": "string",
+          "description": "UID of user performing the action.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetUid": {
+          "type": "string",
+          "description": "UID of affected account.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "action": {
+          "type": "string",
+          "description": "Audit event category.",
+          "enum": [
+            "project_created",
+            "referral_verified",
+            "admin_credit_grant",
+            "admin_plan_change",
+            "admin_role_change"
+          ]
+        },
+        "details": {
+          "type": "string",
+          "description": "Human-readable audit description.",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "creditDelta": {
+          "type": "integer",
+          "description": "Signed credit adjustment value."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of audit event."
+        }
+      },
+      "required": [
+        "id",
+        "actorUid",
+        "targetUid",
+        "action",
+        "details",
+        "creditDelta",
+        "createdAt"
+      ]
+    },
+    "ProjectFile": {
+      "title": "ProjectFile",
+      "description": "Private uploaded document metadata and extracted readable preview linked to a user project.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "File ID matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Parent project ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the file and project owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Original uploaded file name.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "fileType": {
+          "type": "string",
+          "description": "Normalized file extension category.",
+          "enum": ["pdf", "doc", "docx", "txt", "csv", "xlsx", "zip", "json"]
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "Validated MIME type string.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "fileSize": {
+          "type": "integer",
+          "description": "File size in bytes (max 10 MB = 10485760)."
+        },
+        "sheetNames": {
+          "type": "array",
+          "description": "Optional list of worksheet names for Excel files (max 20)."
+        },
+        "extractedText": {
+          "type": "string",
+          "description": "Extracted readable text or CSV preview for private in-app preview.",
+          "maxLength": 60000
+        },
+        "extractedRowCount": {
+          "type": "integer",
+          "description": "Number of tabular rows detected during extraction."
+        },
+        "extractedColCount": {
+          "type": "integer",
+          "description": "Number of tabular columns detected during extraction."
+        },
+        "status": {
+          "type": "string",
+          "description": "Processing status of the uploaded file.",
+          "enum": ["uploaded", "cleaned"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of file upload."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last file update."
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "ownerId",
+        "fileName",
+        "fileType",
+        "mimeType",
+        "fileSize",
+        "sheetNames",
+        "extractedText",
+        "extractedRowCount",
+        "extractedColCount",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Private per-user AI Smart Help & Support conversation message with optional screenshot metadata, steps, flowchart, and suggested actions.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Message ID matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user owning this private support conversation.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Message sender role.",
+          "enum": ["user", "assistant"]
+        },
+        "language": {
+          "type": "string",
+          "description": "Response language preference.",
+          "enum": ["en", "hi", "bn"]
+        },
+        "text": {
+          "type": "string",
+          "description": "Main message body text.",
+          "maxLength": 12000
+        },
+        "screenshotName": {
+          "type": "string",
+          "description": "Optional uploaded error screenshot file name.",
+          "maxLength": 200
+        },
+        "screenshotPreview": {
+          "type": "string",
+          "description": "Optional compact compressed data URL preview of uploaded screenshot.",
+          "maxLength": 90000
+        },
+        "detectedError": {
+          "type": "string",
+          "description": "Identified error code or problem title.",
+          "maxLength": 500
+        },
+        "rootCause": {
+          "type": "string",
+          "description": "Explanation of why the error happened.",
+          "maxLength": 2000
+        },
+        "severity": {
+          "type": "string",
+          "description": "Problem severity level.",
+          "enum": ["info", "warning", "critical"]
+        },
+        "stepsJson": {
+          "type": "string",
+          "description": "Serialized JSON array of step-by-step troubleshooting instructions.",
+          "maxLength": 12000
+        },
+        "flowchartJson": {
+          "type": "string",
+          "description": "Serialized JSON flowchart diagram definition.",
+          "maxLength": 12000
+        },
+        "suggestedActionsJson": {
+          "type": "string",
+          "description": "Serialized JSON array of clickable suggested solution actions.",
+          "maxLength": 6000
+        },
+        "needsAdminEscalation": {
+          "type": "boolean",
+          "description": "Whether the AI recommends contacting an admin."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of message creation."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "role",
+        "language",
+        "text",
+        "screenshotName",
+        "screenshotPreview",
+        "detectedError",
+        "rootCause",
+        "severity",
+        "stepsJson",
+        "flowchartJson",
+        "suggestedActionsJson",
+        "needsAdminEscalation",
+        "createdAt"
+      ]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Private user-to-admin support escalation ticket when an issue needs human admin assistance.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Ticket ID matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who submitted the ticket.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email of the submitting user.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "userName": {
+          "type": "string",
+          "description": "Display name of submitting user.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "language": {
+          "type": "string",
+          "description": "Preferred response language.",
+          "enum": ["en", "hi", "bn"]
+        },
+        "subject": {
+          "type": "string",
+          "description": "Short summary of the issue.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "description": "Detailed description of the problem.",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "errorContext": {
+          "type": "string",
+          "description": "Captured error message or AI diagnosis summary.",
+          "maxLength": 2000
+        },
+        "status": {
+          "type": "string",
+          "description": "Ticket lifecycle status.",
+          "enum": ["open", "in_review", "resolved"]
+        },
+        "adminResponse": {
+          "type": "string",
+          "description": "Admin reply visible to the ticket owner.",
+          "maxLength": 4000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of ticket submission."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last ticket update."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "userEmail",
+        "userName",
+        "language",
+        "subject",
+        "description",
+        "errorContext",
+        "status",
+        "adminResponse",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles with credit balances, plan tiers, and referral stats."
+    },
+    "/users/{userId}/supportMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "Private per-user AI Smart Help & Support conversation history."
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Escalated Contact Admin support tickets with strict owner/admin isolation."
+    },
+    "/referralCodes/{code}": {
+      "schema": { "$ref": "#/entities/ReferralCodeIndex" },
+      "description": "Non-PII exact-match lookup index for referral codes."
+    },
+    "/referrals/{refereeUid}": {
+      "schema": { "$ref": "#/entities/ReferralRecord" },
+      "description": "One-per-user verified referral ledger keyed by refereeUid."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/DataProject" },
+      "description": "User data cleaning and data entry projects with atomic credit deduction."
+    },
+    "/projects/{projectId}/files/{fileId}": {
+      "schema": { "$ref": "#/entities/ProjectFile" },
+      "description": "Private uploaded files and extracted previews bound to their parent project."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin role registry."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable credit and admin action audit log."
+    }
+  }
+}
