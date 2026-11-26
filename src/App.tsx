@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import {
   AlertCircle,
@@ -44,6 +44,7 @@ import {
   reopenProjectWithAuthorization,
   updateProjectWorkspace,
 } from './services/firestoreService';
+import { logoutUser } from './services/authService';
 import {
   getWorkflowMeta,
   resolveProjectWorkflow,
@@ -125,6 +126,8 @@ function getInitials(displayName?: string | null, email?: string | null): string
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [profileReady, setProfileReady] = useState(false);
+  const [isInitializingWorkspace, setIsInitializingWorkspace] = useState(false);
+  const [workspaceInitError, setWorkspaceInitError] = useState<string | null>(null);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -185,11 +188,70 @@ export default function App() {
     return (params.get('ref') || '').trim().toUpperCase();
   });
   const pendingReferralRef = useRef<string>(initialReferralCode);
+  const pendingDisplayNameRef = useRef<string>('');
+
+  const initializeVerifiedUser = useCallback(async (user: User) => {
+    setProfileReady(false);
+    setIsInitializingWorkspace(true);
+    setWorkspaceInitError(null);
+
+    try {
+      const preferredName = pendingDisplayNameRef.current;
+      const { profile: ensuredProfile, isNewUser } = await ensureUserProfile(
+        user,
+        preferredName || undefined
+      );
+      pendingDisplayNameRef.current = '';
+      setProfile(ensuredProfile);
+
+      const adminFlag = await checkIsAdminUser(user.uid, user.email);
+      setIsAdmin(adminFlag);
+      setProfileReady(true);
+
+      // If a referral code was provided during signup or via URL, attempt secure redemption once
+      const codeToRedeem = pendingReferralRef.current;
+      if (codeToRedeem && !ensuredProfile.referredBy) {
+        pendingReferralRef.current = '';
+        try {
+          const res = await redeemReferralCode(ensuredProfile, codeToRedeem);
+          setToast({
+            type: 'success',
+            text: `Referral code ${res.code} verified! +2 credits awarded to ${res.referrerName}.`,
+          });
+        } catch (refErr) {
+          setToast({
+            type: 'error',
+            text:
+              refErr instanceof Error
+                ? refErr.message
+                : 'Referral code could not be verified.',
+          });
+        }
+      } else if (isNewUser) {
+        setToast({
+          type: 'success',
+          text: 'Welcome to Data clean AI. Your account has been credited with 2 free project credits.',
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to initialize your workspace.';
+      setWorkspaceInitError(msg);
+      setToast({
+        type: 'error',
+        text: msg,
+      });
+    } finally {
+      setIsInitializingWorkspace(false);
+      setAuthReady(true);
+    }
+  }, []);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (!user) {
         setProfileReady(false);
+        setIsInitializingWorkspace(false);
+        setWorkspaceInitError(null);
         setFirebaseUser(null);
         setProfile(null);
         setIsAdmin(false);
@@ -198,58 +260,33 @@ export default function App() {
         setEarnedReferrals([]);
         setSelectedProjectId(null);
         setActiveView('dashboard');
+        pendingDisplayNameRef.current = '';
         setAuthReady(true);
         return;
       }
 
-      setProfileReady(false);
       setFirebaseUser(user);
 
-      try {
-        const { profile: ensuredProfile, isNewUser } = await ensureUserProfile(user);
-        setProfile(ensuredProfile);
-
-        const adminFlag = await checkIsAdminUser(user.uid, user.email);
-        setIsAdmin(adminFlag);
-        setProfileReady(true);
-
-        // If a referral code was provided during signup or via URL, attempt secure redemption once
-        const codeToRedeem = pendingReferralRef.current;
-        if (codeToRedeem && !ensuredProfile.referredBy) {
-          pendingReferralRef.current = '';
-          try {
-            const res = await redeemReferralCode(ensuredProfile, codeToRedeem);
-            setToast({
-              type: 'success',
-              text: `Referral code ${res.code} verified! +2 credits awarded to ${res.referrerName}.`,
-            });
-          } catch (refErr) {
-            setToast({
-              type: 'error',
-              text:
-                refErr instanceof Error
-                  ? refErr.message
-                  : 'Referral code could not be verified.',
-            });
-          }
-        } else if (isNewUser) {
-          setToast({
-            type: 'success',
-            text: 'Welcome to Smart DataClean AI. Your account has been credited with 2 free project credits.',
-          });
-        }
-      } catch (err) {
-        setToast({
-          type: 'error',
-          text: err instanceof Error ? err.message : 'Unable to initialize your workspace.',
-        });
-      } finally {
+      // Gate Firestore profile creation & protected workspace access until email is verified.
+      // Google sign-in accounts are verified immediately; Email/Password signups complete verification first.
+      if (!user.emailVerified) {
+        setProfileReady(false);
+        setIsInitializingWorkspace(false);
+        setWorkspaceInitError(null);
+        setProfile(null);
+        setIsAdmin(false);
+        setProjects([]);
+        setProjectsLoaded(false);
+        setEarnedReferrals([]);
         setAuthReady(true);
+        return;
       }
+
+      await initializeVerifiedUser(user);
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [initializeVerifiedUser]);
 
   // Attach real-time Cloud Firestore listeners strictly after profile initialization completes
   useEffect(() => {
@@ -416,6 +453,8 @@ export default function App() {
 
   const handleSignOut = async () => {
     setProfileReady(false);
+    setIsInitializingWorkspace(false);
+    setWorkspaceInitError(null);
     setSelectedProjectId(null);
     setLastProjectId(null);
     setActiveDataset(null);
@@ -423,7 +462,9 @@ export default function App() {
     setRecentAppError('');
     setSupportInitialPrompt('');
     setActiveView('dashboard');
-    await signOut(auth);
+    pendingDisplayNameRef.current = '';
+    pendingReferralRef.current = '';
+    await logoutUser();
   };
 
   const openProjectWorkspace = (projectId: string) => {
@@ -541,33 +582,75 @@ export default function App() {
   const openSupportWithError = (errorText: string) => {
     setRecentAppError(errorText);
     setSupportInitialPrompt(
-      `I encountered this error in Smart DataClean AI. Please explain what happened, give me a step-by-step fix, and include a troubleshooting flowchart:\n${errorText}`
+      `I encountered this error in Data clean AI. Please explain what happened, give me a step-by-step fix, and include a troubleshooting flowchart:\n${errorText}`
     );
     if (activeView !== 'support') {
       setSupportDrawerOpen(true);
     }
   };
 
-  if (!authReady) {
+  if (!authReady || (firebaseUser && firebaseUser.emailVerified && isInitializingWorkspace)) {
     return (
-      <div className="min-h-screen bg-[#f3f7fe] flex items-center justify-center p-6">
+      <div className="min-h-screen bg-[#060c1f] text-white flex items-center justify-center p-6">
         <div className="w-full max-w-sm space-y-4 text-center flex flex-col items-center">
-          <BrandLogo variant="light" size="md" />
-          <div className="h-1.5 w-full bg-blue-100 rounded-full overflow-hidden">
-            <div className="h-full w-1/2 bg-blue-600 rounded-full animate-pulse" />
+          <BrandLogo variant="dark" size="md" />
+          <div className="h-1.5 w-full bg-white/10 rounded-full overflow-hidden">
+            <div className="h-full w-1/2 bg-gradient-to-r from-cyan-400 via-blue-500 to-violet-500 rounded-full animate-pulse" />
           </div>
-          <p className="text-xs text-slate-500">Connecting to Smart DataClean AI workspace...</p>
+          <p className="text-xs text-slate-300">Connecting to Data clean AI workspace...</p>
         </div>
       </div>
     );
   }
 
-  if (!firebaseUser || !profile) {
+  if (firebaseUser && firebaseUser.emailVerified && !profile && workspaceInitError) {
+    return (
+      <div className="min-h-screen bg-[#060c1f] text-white flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-2xl bg-[#0b1535]/90 border border-white/15 p-6 space-y-4 text-center shadow-2xl">
+          <div className="flex justify-center">
+            <BrandLogo variant="dark" size="md" />
+          </div>
+          <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-400/30 text-xs text-rose-200">
+            {workspaceInitError}
+          </div>
+          <div className="flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => void initializeVerifiedUser(firebaseUser)}
+              className="min-h-[42px] px-4 py-2 text-xs font-semibold text-white bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 rounded-xl cursor-pointer"
+            >
+              Retry Connection
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="min-h-[42px] px-4 py-2 text-xs font-semibold text-slate-200 bg-white/10 hover:bg-white/15 border border-white/15 rounded-xl cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!firebaseUser || !firebaseUser.emailVerified || !profile) {
     return (
       <AuthScreen
         initialReferralCode={initialReferralCode}
-        onAuthComplete={(code) => {
+        unverifiedUser={firebaseUser && !firebaseUser.emailVerified ? firebaseUser : null}
+        onAuthComplete={(code, displayName) => {
           pendingReferralRef.current = code;
+          if (displayName) {
+            pendingDisplayNameRef.current = displayName;
+          }
+        }}
+        onEmailVerified={async () => {
+          const current = auth.currentUser;
+          if (current && current.emailVerified) {
+            setFirebaseUser(current);
+            await initializeVerifiedUser(current);
+          }
         }}
       />
     );
@@ -1072,7 +1155,7 @@ export default function App() {
                     {!heroImgError ? (
                       <img
                         src={dashboardHeroImg}
-                        alt="Smart DataClean AI Analytics Assistant"
+                        alt="Data clean AI Analytics Assistant"
                         onError={() => setHeroImgError(true)}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover object-right max-h-[235px]"

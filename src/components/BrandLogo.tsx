@@ -126,12 +126,12 @@ export function BrandLogo({
               variant === 'dark' ? 'text-white' : 'text-slate-900'
             }`}
           >
-            Smart DataClean{' '}
+            Data clean{' '}
             <span
               className={
                 variant === 'dark'
-                  ? 'bg-gradient-to-r from-sky-300 to-indigo-300 bg-clip-text text-transparent'
-                  : 'bg-gradient-to-r from-blue-600 to-violet-600 bg-clip-text text-transparent'
+                  ? 'bg-gradient-to-r from-cyan-300 via-sky-300 to-violet-300 bg-clip-text text-transparent'
+                  : 'bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 bg-clip-text text-transparent'
               }
             >
               AI

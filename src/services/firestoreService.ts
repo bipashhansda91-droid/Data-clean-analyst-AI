@@ -146,7 +146,10 @@ export async function checkIsAdminUser(uid: string, email?: string | null): Prom
  * Ensures the authenticated Firebase user has a Cloud Firestore profile.
  * Brand-new users atomically receive 2 free project credits and a unique referral code index.
  */
-export async function ensureUserProfile(firebaseUser: User): Promise<{
+export async function ensureUserProfile(
+  firebaseUser: User,
+  fallbackDisplayName?: string
+): Promise<{
   profile: UserProfile;
   isNewUser: boolean;
 }> {
@@ -169,14 +172,17 @@ export async function ensureUserProfile(firebaseUser: User): Promise<{
 
   const email = truncate(firebaseUser.email || '', 254);
   if (!email) {
-    throw new Error('Your Google account does not have a verified email address.');
+    throw new Error('Your account does not have a verified email address.');
   }
 
   const displayName =
     truncate(
-      firebaseUser.displayName || email.split('@')[0] || 'DataClean User',
+      firebaseUser.displayName ||
+        fallbackDisplayName?.trim() ||
+        email.split('@')[0] ||
+        'Data clean User',
       BLUEPRINT_LIMITS.DISPLAY_NAME_MAX
-    ) || 'DataClean User';
+    ) || 'Data clean User';
   const photoURL = truncate(firebaseUser.photoURL || '', BLUEPRINT_LIMITS.PHOTO_URL_MAX);
   const role: UserRole = isBootstrappedAdminEmail(email) ? 'admin' : 'user';
 

@@ -1,26 +1,59 @@
-import React, { useRef, useState } from 'react';
-import { signInWithPopup } from 'firebase/auth';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
+  AlertCircle,
+  ArrowLeft,
   ArrowRight,
   BarChart3,
-  Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
-  Layers,
+  Eye,
+  EyeOff,
+  Gift,
+  KeyRound,
+  Loader2,
+  Lock,
+  LogOut,
+  Mail,
+  MailCheck,
+  RefreshCw,
   ShieldCheck,
+  Sparkles,
   Table2,
-  UploadCloud,
+  User as UserIcon,
 } from 'lucide-react';
-import { auth, googleProvider } from '../firebase';
 import { BrandLogo } from './BrandLogo';
-import { BLUEPRINT_LIMITS } from '../types';
-import appIconImg from '../assets/images/smart_dataclean_icon_1795284496928.jpg';
+import {
+  loginWithEmailPassword,
+  loginWithGoogle,
+  logoutUser,
+  mapFirebaseAuthError,
+  refreshEmailVerificationStatus,
+  registerWithEmailPassword,
+  requestPasswordReset,
+  resendVerificationEmail,
+} from '../services/authService';
+import {
+  evaluatePasswordStrength,
+  validateConfirmPassword,
+  validateEmail,
+  validateFullName,
+  validateLoginPassword,
+  validateReferralCodeOptional,
+  validateSignupPassword,
+} from '../utils/authValidation';
 
 interface AuthScreenProps {
   initialReferralCode: string;
-  onAuthComplete: (pendingReferralCode: string) => void;
+  unverifiedUser?: User | null;
+  onAuthComplete: (pendingReferralCode: string, pendingDisplayName?: string) => void;
+  onEmailVerified?: () => Promise<void> | void;
 }
+
+type AuthMode = 'login' | 'signup' | 'forgot';
 
 const PREVIEW_ROWS = [
   {
@@ -57,392 +90,1260 @@ const PREVIEW_ROWS = [
     cleanDate: '2026-03-19',
     rawEmail: 'priya.patel@veridian.co',
     cleanEmail: 'priya.patel@veridian.co',
-    status: 'PIN verified',
+    status: 'Verified',
   },
 ];
 
-const FEATURE_HIGHLIGHTS = [
-  { icon: UploadCloud, label: 'Upload & Clean Excel, CSV & PDF', color: 'text-blue-600 bg-blue-50' },
-  { icon: Bot, label: 'AI-Powered Assistant (EN / HI / BN)', color: 'text-violet-600 bg-violet-50' },
-  { icon: BarChart3, label: 'Detect & Review Duplicates Safely', color: 'text-indigo-600 bg-indigo-50' },
-  { icon: CheckCircle2, label: 'Fix Missing Data with Before/After Diffs', color: 'text-emerald-600 bg-emerald-50' },
-  { icon: Download, label: 'Export Excel, CSV, Word & PDF Reports', color: 'text-amber-600 bg-amber-50' },
-];
-
-export function AuthScreen({ initialReferralCode, onAuthComplete }: AuthScreenProps) {
-  const [authMode, setAuthMode] = useState<'signup' | 'login'>(
-    initialReferralCode ? 'signup' : 'login'
+function GoogleMark() {
+  return (
+    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+      />
+    </svg>
   );
-  const [referralInput, setReferralInput] = useState(initialReferralCode);
-  const [previewMode, setPreviewMode] = useState<'after' | 'before'>('after');
-  const [isLoading, setIsLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [iconImgError, setIconImgError] = useState(false);
-  const authInFlightRef = useRef(false);
+}
 
-  const handleGoogleAuth = async (modeOverride?: 'signup' | 'login') => {
-    if (authInFlightRef.current) return;
-    const effectiveMode = modeOverride ?? authMode;
-    setErrorMessage(null);
-    const trimmedCode = referralInput.trim().toUpperCase();
-    if (
-      effectiveMode === 'signup' &&
-      trimmedCode.length > 0 &&
-      !BLUEPRINT_LIMITS.REFERRAL_CODE_REGEX.test(trimmedCode)
-    ) {
-      setErrorMessage('Referral codes must be 6 to 12 letters and numbers.');
-      return;
-    }
+export function AuthScreen({
+  initialReferralCode,
+  unverifiedUser = null,
+  onAuthComplete,
+  onEmailVerified,
+}: AuthScreenProps) {
+  const [mode, setMode] = useState<AuthMode>(initialReferralCode ? 'signup' : 'login');
 
-    authInFlightRef.current = true;
-    setIsLoading(true);
-    onAuthComplete(effectiveMode === 'signup' ? trimmedCode : '');
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      onAuthComplete('');
-      const code = (err as { code?: string })?.code;
-      if (code === 'auth/popup-closed-by-user') {
-        setErrorMessage('Sign-in window was closed before completing authentication.');
-      } else if (code === 'auth/cancelled-popup-request') {
-        setErrorMessage('A sign-in window is already open. Please finish signing in there.');
-      } else if (code === 'auth/popup-blocked') {
-        setErrorMessage('Your browser blocked the sign-in popup. Please allow popups for this site and try again.');
-      } else if (code === 'auth/network-request-failed') {
-        setErrorMessage('Network error during sign-in. Check your internet connection and retry.');
-      } else {
-        setErrorMessage(
-          err instanceof Error ? err.message : 'Unable to complete Firebase authentication.'
-        );
+  // Shared & Login fields
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
+
+  // Sign Up fields
+  const [fullName, setFullName] = useState('');
+  const [signupEmail, setSignupEmail] = useState('');
+  const [signupPassword, setSignupPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showSignupPassword, setShowSignupPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [referralCode, setReferralCode] = useState(initialReferralCode);
+  const [showReferralInput, setShowReferralInput] = useState(Boolean(initialReferralCode));
+
+  // Forgot Password fields
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetSent, setResetSent] = useState(false);
+  const [resetCooldown, setResetCooldown] = useState(0);
+
+  // Verification Gate states
+  const [verifyCooldown, setVerifyCooldown] = useState(0);
+  const [isCheckingVerify, setIsCheckingVerify] = useState(false);
+  const [isResendingVerify, setIsResendingVerify] = useState(false);
+
+  // Submission & Feedback states
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [requiresConsoleHint, setRequiresConsoleHint] = useState(false);
+
+  // Interactive Showcase toggle
+  const [previewTab, setPreviewTab] = useState<'after' | 'before'>('after');
+
+  const submitLockRef = useRef(false);
+
+  const passwordStrength = useMemo(
+    () => evaluatePasswordStrength(signupPassword),
+    [signupPassword]
+  );
+
+  const passwordsMatch =
+    confirmPassword.length > 0 && signupPassword.length > 0 && signupPassword === confirmPassword;
+
+  useEffect(() => {
+    if (resetCooldown <= 0) return;
+    const id = window.setInterval(() => {
+      setResetCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [resetCooldown]);
+
+  useEffect(() => {
+    if (verifyCooldown <= 0) return;
+    const id = window.setInterval(() => {
+      setVerifyCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [verifyCooldown]);
+
+  const switchMode = (next: AuthMode) => {
+    setMode(next);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setRequiresConsoleHint(false);
+    if (next === 'forgot') {
+      setResetSent(false);
+      if (loginEmail && !resetEmail) {
+        setResetEmail(loginEmail);
       }
-    } finally {
-      authInFlightRef.current = false;
-      setIsLoading(false);
     }
   };
 
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitLockRef.current || isSubmitting || isGoogleLoading) return;
+
+    const emailErr = validateEmail(loginEmail);
+    if (emailErr) {
+      setErrorMsg(emailErr);
+      return;
+    }
+    const pwdErr = validateLoginPassword(loginPassword);
+    if (pwdErr) {
+      setErrorMsg(pwdErr);
+      return;
+    }
+
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setRequiresConsoleHint(false);
+
+    try {
+      const normalizedRef = referralCode.trim().toUpperCase();
+      onAuthComplete(normalizedRef);
+      const { emailVerified } = await loginWithEmailPassword({
+        email: loginEmail,
+        password: loginPassword,
+        rememberMe,
+      });
+      if (!emailVerified) {
+        setSuccessMsg(
+          'Signed in! Please verify your email address to unlock your Data clean AI workspace.'
+        );
+      }
+    } catch (err) {
+      const mapped = mapFirebaseAuthError(err, 'login');
+      setErrorMsg(mapped.message);
+      setRequiresConsoleHint(Boolean(mapped.requiresConsoleConfig));
+    } finally {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSignupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitLockRef.current || isSubmitting || isGoogleLoading) return;
+
+    const nameErr = validateFullName(fullName);
+    if (nameErr) {
+      setErrorMsg(nameErr);
+      return;
+    }
+    const emailErr = validateEmail(signupEmail);
+    if (emailErr) {
+      setErrorMsg(emailErr);
+      return;
+    }
+    const pwdErr = validateSignupPassword(signupPassword);
+    if (pwdErr) {
+      setErrorMsg(pwdErr);
+      return;
+    }
+    const confirmErr = validateConfirmPassword(signupPassword, confirmPassword);
+    if (confirmErr) {
+      setErrorMsg(confirmErr);
+      return;
+    }
+    const refErr = validateReferralCodeOptional(referralCode);
+    if (refErr) {
+      setErrorMsg(refErr);
+      return;
+    }
+
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setRequiresConsoleHint(false);
+
+    try {
+      const normalizedRef = referralCode.trim().toUpperCase();
+      onAuthComplete(normalizedRef, fullName.trim());
+      const { verificationEmailSent } = await registerWithEmailPassword({
+        fullName,
+        email: signupEmail,
+        password: signupPassword,
+        rememberMe,
+      });
+      setVerifyCooldown(60);
+      setSuccessMsg(
+        verificationEmailSent
+          ? 'Account created! A verification link has been sent to your email.'
+          : 'Account created! Use the Resend Verification button below to confirm your email.'
+      );
+    } catch (err) {
+      const mapped = mapFirebaseAuthError(err, 'signup');
+      setErrorMsg(mapped.message);
+      setRequiresConsoleHint(Boolean(mapped.requiresConsoleConfig));
+    } finally {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    if (submitLockRef.current || isSubmitting || isGoogleLoading) return;
+
+    const refErr = validateReferralCodeOptional(referralCode);
+    if (refErr) {
+      setErrorMsg(refErr);
+      return;
+    }
+
+    submitLockRef.current = true;
+    setIsGoogleLoading(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setRequiresConsoleHint(false);
+
+    try {
+      onAuthComplete(referralCode.trim().toUpperCase());
+      await loginWithGoogle({ rememberMe });
+    } catch (err) {
+      const mapped = mapFirebaseAuthError(err, 'google');
+      setErrorMsg(mapped.message);
+      setRequiresConsoleHint(Boolean(mapped.requiresConsoleConfig));
+    } finally {
+      submitLockRef.current = false;
+      setIsGoogleLoading(false);
+    }
+  };
+
+  const handleForgotSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitLockRef.current || isSubmitting || resetCooldown > 0) return;
+
+    const emailErr = validateEmail(resetEmail);
+    if (emailErr) {
+      setErrorMsg(emailErr);
+      return;
+    }
+
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    try {
+      await requestPasswordReset(resetEmail);
+      setResetSent(true);
+      setResetCooldown(60);
+      setSuccessMsg(
+        `If an account exists for ${resetEmail.trim().toLowerCase()}, a secure password reset link has been sent. Please check your inbox and spam folder.`
+      );
+    } catch (err) {
+      const mapped = mapFirebaseAuthError(err, 'reset');
+      setErrorMsg(mapped.message);
+      setRequiresConsoleHint(Boolean(mapped.requiresConsoleConfig));
+    } finally {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleCheckVerification = async () => {
+    if (!unverifiedUser || isCheckingVerify) return;
+    setIsCheckingVerify(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    try {
+      const verified = await refreshEmailVerificationStatus(unverifiedUser);
+      if (verified) {
+        setSuccessMsg('Email verified! Opening your Data clean AI workspace...');
+        await onEmailVerified?.();
+      } else {
+        setErrorMsg(
+          'Your email is not verified yet. Open the verification link in your inbox, then click "I\'ve Verified My Email" again.'
+        );
+      }
+    } catch (err) {
+      setErrorMsg(mapFirebaseAuthError(err, 'verification').message);
+    } finally {
+      setIsCheckingVerify(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!unverifiedUser || isResendingVerify || verifyCooldown > 0) return;
+    setIsResendingVerify(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    try {
+      await resendVerificationEmail(unverifiedUser);
+      setVerifyCooldown(60);
+      setSuccessMsg(
+        `A fresh verification email has been sent to ${unverifiedUser.email || 'your inbox'}.`
+      );
+    } catch (err) {
+      setErrorMsg(mapFirebaseAuthError(err, 'verification').message);
+    } finally {
+      setIsResendingVerify(false);
+    }
+  };
+
+  const handleSwitchAccountFromVerify = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    await logoutUser();
+  };
+
+  const strengthColorClass =
+    passwordStrength.score >= 4
+      ? 'bg-emerald-400'
+      : passwordStrength.score === 3
+        ? 'bg-cyan-400'
+        : passwordStrength.score === 2
+          ? 'bg-amber-400'
+          : 'bg-rose-400';
+
+  const strengthTextClass =
+    passwordStrength.score >= 4
+      ? 'text-emerald-300'
+      : passwordStrength.score === 3
+        ? 'text-cyan-300'
+        : passwordStrength.score === 2
+          ? 'text-amber-300'
+          : 'text-rose-300';
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-[#eef4ff] via-[#f5f6ff] to-[#faf7ff] text-slate-900 flex flex-col">
-      {/* Strict 3-Zone Top Bar */}
-      <header className="bg-white/90 backdrop-blur-xs border-b border-indigo-100/90 px-4 sm:px-8 h-16 flex items-center justify-between gap-6 sticky top-0 z-20">
-        <a href="#top" className="shrink-0">
-          <BrandLogo variant="light" size="sm" />
-        </a>
+    <div className="min-h-screen bg-[#050b1d] text-white relative overflow-x-clip flex flex-col">
+      {/* Ambient Futuristic Blue-Cyan-Purple Gradient Backdrop */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 overflow-hidden"
+      >
+        <div className="absolute -top-40 -left-32 w-[540px] h-[540px] rounded-full bg-blue-600/25 blur-[130px]" />
+        <div className="absolute top-1/4 -right-28 w-[520px] h-[520px] rounded-full bg-violet-600/25 blur-[135px]" />
+        <div className="absolute -bottom-36 left-1/3 w-[480px] h-[480px] rounded-full bg-cyan-500/15 blur-[125px]" />
+        <div
+          className="absolute inset-0 opacity-[0.06]"
+          style={{
+            backgroundImage:
+              'linear-gradient(to right, rgba(148,163,184,0.4) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.4) 1px, transparent 1px)',
+            backgroundSize: '48px 48px',
+          }}
+        />
+      </div>
 
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
-          <a href="#workflow" className="hover:text-indigo-700 transition-colors whitespace-nowrap shrink-0">
-            Smart Cleaner
-          </a>
-          <a href="#data-entry" className="hover:text-indigo-700 transition-colors whitespace-nowrap shrink-0">
-            Data Entry
-          </a>
-          <a href="#credits" className="hover:text-indigo-700 transition-colors whitespace-nowrap shrink-0">
-            Credits &amp; Referrals
-          </a>
-          <a href="#security" className="hover:text-indigo-700 transition-colors whitespace-nowrap shrink-0">
-            Security
-          </a>
-        </nav>
+      {/* Minimal Top Navigation Bar */}
+      <header className="relative z-20 border-b border-white/10 bg-[#071029]/75 backdrop-blur-md">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+          <BrandLogo variant="dark" size="sm" />
 
-        <div className="shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setAuthMode('login');
-              void handleGoogleAuth('login');
-            }}
-            disabled={isLoading}
-            className="min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-700 hover:to-violet-700 rounded-xl shadow-xs shadow-indigo-600/20 transition-all whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
-          >
-            Sign In
-          </button>
-        </div>
-      </header>
-
-      {/* Main Split Viewport */}
-      <main id="top" className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-8 py-8 lg:py-12">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
-          {/* Left Column: Smart DataClean AI Brand Hero + Auth Card */}
-          <div className="lg:col-span-5 flex flex-col justify-between gap-6">
-            <div className="space-y-4">
-              <div className="flex items-center gap-3.5">
-                {!iconImgError ? (
-                  <img
-                    src={appIconImg}
-                    alt="Smart DataClean AI App Icon"
-                    onError={() => setIconImgError(true)}
-                    referrerPolicy="no-referrer"
-                    className="w-14 h-14 rounded-2xl object-cover shadow-md shadow-indigo-900/20 border border-indigo-200/70 shrink-0"
-                  />
-                ) : (
-                  <BrandLogo variant="light" size="lg" iconOnly />
-                )}
-                <div className="min-w-0">
-                  <p className="font-display font-extrabold text-2xl sm:text-3xl tracking-tight text-slate-900 leading-none">
-                    Smart DataClean{' '}
-                    <span className="bg-gradient-to-r from-blue-600 to-violet-600 bg-clip-text text-transparent">
-                      AI
-                    </span>
-                  </p>
-                  <p className="mt-1 text-xs font-semibold text-indigo-700 tracking-wide">
-                    Clean Data · Better Insights · Smarter Decisions
-                  </p>
-                </div>
-              </div>
-
-              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 leading-tight">
-                Turn messy spreadsheets &amp; files into clean, export-ready tables.
-              </h1>
-
-              <ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2 pt-1">
-                {FEATURE_HIGHLIGHTS.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <li key={item.label} className="flex items-center gap-2.5 text-sm font-medium text-slate-700">
-                      <span className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${item.color}`}>
-                        <Icon className="w-4 h-4" />
-                      </span>
-                      <span>{item.label}</span>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-
-            {/* Auth Card */}
-            <div className="bg-white border border-indigo-100 rounded-2xl p-6 sm:p-7 shadow-md shadow-indigo-950/5">
-              <div className="flex items-center gap-1 p-1 bg-indigo-50/70 rounded-xl">
+          <div className="flex items-center gap-2 sm:gap-3">
+            {!unverifiedUser && (
+              <>
                 <button
                   type="button"
-                  onClick={() => {
-                    setAuthMode('login');
-                    setErrorMessage(null);
-                  }}
-                  className={`flex-1 py-2.5 px-3 text-sm font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                    authMode === 'login'
-                      ? 'bg-white text-indigo-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                  onClick={() => switchMode('login')}
+                  className={`min-h-[38px] px-3.5 py-1.5 text-xs sm:text-sm font-semibold rounded-xl transition-all cursor-pointer ${
+                    mode === 'login'
+                      ? 'bg-white/12 text-white border border-cyan-400/35'
+                      : 'text-slate-300 hover:text-white hover:bg-white/5'
                   }`}
                 >
                   Log In
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setAuthMode('signup');
-                    setErrorMessage(null);
-                  }}
-                  className={`flex-1 py-2.5 px-3 text-sm font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                    authMode === 'signup'
-                      ? 'bg-white text-indigo-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                  onClick={() => switchMode('signup')}
+                  className="min-h-[38px] px-4 py-1.5 text-xs sm:text-sm font-semibold text-white bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 hover:from-blue-500 hover:via-indigo-500 hover:to-violet-500 rounded-xl shadow-md shadow-indigo-950/50 transition-all cursor-pointer"
                 >
                   Create Account
                 </button>
-              </div>
+              </>
+            )}
+          </div>
+        </div>
+      </header>
 
-              <div className="mt-5">
-                <h2 className="text-base font-bold text-slate-900">
-                  {authMode === 'signup'
-                    ? 'Start with 2 free project credits'
-                    : 'Sign in to Smart DataClean AI'}
-                </h2>
-                <p className="mt-1 text-xs sm:text-sm text-slate-500">
-                  {authMode === 'signup'
-                    ? 'Authenticate securely with Firebase to launch your cleaning workspace.'
-                    : 'Access your saved projects, cleaning history, credits, and exports.'}
-                </p>
-              </div>
+      {/* Main Split Auth & Interactive Preview Stage */}
+      <main className="relative z-10 flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 lg:py-14 flex items-center">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+          {/* LEFT COLUMN: Futuristic Glassmorphism Auth Card */}
+          <div className="lg:col-span-5 w-full max-w-lg mx-auto lg:max-w-none">
+            <div className="relative rounded-3xl p-[1px] bg-gradient-to-br from-cyan-400/45 via-blue-500/35 to-violet-500/50 shadow-[0_24px_80px_-20px_rgba(37,99,235,0.45)]">
+              <div className="rounded-[23px] bg-[#0a1433]/92 backdrop-blur-xl p-6 sm:p-8 space-y-6">
+                {/* EMAIL VERIFICATION GATE VIEW */}
+                {unverifiedUser ? (
+                  <div className="space-y-5 animate-[fadeIn_180ms_ease-out]">
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-cyan-500/20 via-blue-500/25 to-violet-500/25 border border-cyan-400/30 flex items-center justify-center shrink-0">
+                        <MailCheck className="w-5 h-5 text-cyan-300" />
+                      </div>
+                      <div className="min-w-0">
+                        <h1 className="text-xl sm:text-2xl font-display font-bold tracking-tight text-white">
+                          Verify your email
+                        </h1>
+                        <p className="mt-1 text-xs sm:text-sm text-slate-300 leading-relaxed">
+                          We sent a confirmation link to{' '}
+                          <span className="font-semibold text-cyan-200 break-all">
+                            {unverifiedUser.email}
+                          </span>
+                          . Click the link in your inbox to unlock your 2 free credits and workspace.
+                        </p>
+                      </div>
+                    </div>
 
-              {authMode === 'signup' && (
-                <div className="mt-4">
-                  <label
-                    htmlFor="signup-referral-code"
-                    className="block text-xs font-semibold text-slate-700"
-                  >
-                    Referral Code (Optional)
-                  </label>
-                  <input
-                    id="signup-referral-code"
-                    type="text"
-                    value={referralInput}
-                    onChange={(e) => setReferralInput(e.target.value.toUpperCase())}
-                    maxLength={12}
-                    placeholder="e.g. DC7K9M2P"
-                    className="mt-1.5 w-full px-3.5 py-2.5 text-sm font-mono uppercase tracking-wider bg-slate-50 border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-indigo-600 focus:outline-none"
-                  />
-                  <p className="mt-1.5 text-xs text-slate-500">
-                    When verified, your referrer receives +2 bonus credits. Self-referrals and duplicate claims are blocked.
-                  </p>
-                </div>
-              )}
+                    {errorMsg && (
+                      <div
+                        role="alert"
+                        className="p-3.5 rounded-xl bg-rose-500/12 border border-rose-400/35 text-xs sm:text-sm text-rose-200 flex items-start gap-2.5"
+                      >
+                        <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                        <span>{errorMsg}</span>
+                      </div>
+                    )}
 
-              {errorMessage && (
-                <div
-                  role="alert"
-                  className="mt-4 p-3 rounded-xl bg-red-50 border border-red-200 text-xs sm:text-sm text-red-700"
-                >
-                  {errorMessage}
-                </div>
-              )}
+                    {successMsg && (
+                      <div
+                        role="status"
+                        className="p-3.5 rounded-xl bg-emerald-500/12 border border-emerald-400/35 text-xs sm:text-sm text-emerald-200 flex items-start gap-2.5"
+                      >
+                        <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+                        <span>{successMsg}</span>
+                      </div>
+                    )}
 
-              <button
-                type="button"
-                onClick={() => void handleGoogleAuth()}
-                disabled={isLoading}
-                className="mt-5 w-full min-h-[46px] px-4 py-3 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 hover:from-blue-700 hover:via-indigo-700 hover:to-violet-700 text-white text-sm font-semibold rounded-xl shadow-md shadow-indigo-600/25 transition-all flex items-center justify-center gap-2.5 disabled:opacity-60 cursor-pointer"
-              >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="currentColor"
-                    d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.48-1.69 4.34-5.27 4.34-3.17 0-5.76-2.63-5.76-5.87s2.59-5.87 5.76-5.87c1.81 0 3.01.77 3.7 1.43l2.52-2.44C16.77 4.18 14.68 3.2 12.17 3.2 7.12 3.2 3 7.32 3 12.55s4.12 9.35 9.17 9.35c5.29 0 8.8-3.72 8.8-8.95 0-.6-.06-1.06-.15-1.85z"
-                  />
-                </svg>
-                <span className="whitespace-nowrap">
-                  {isLoading
-                    ? 'Authenticating...'
-                    : authMode === 'signup'
-                      ? 'Start Cleaning Now with Google'
-                      : 'Continue with Google'}
-                </span>
-                {!isLoading && <ArrowRight className="w-4 h-4 shrink-0" />}
-              </button>
+                    <div className="space-y-3">
+                      <button
+                        type="button"
+                        disabled={isCheckingVerify}
+                        onClick={() => void handleCheckVerification()}
+                        className="w-full min-h-[46px] px-4 py-3 text-sm font-semibold text-white bg-gradient-to-r from-cyan-500 via-blue-600 to-violet-600 hover:from-cyan-400 hover:via-blue-500 hover:to-violet-500 rounded-xl shadow-lg shadow-blue-950/50 transition-all inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                      >
+                        {isCheckingVerify ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Checking verification...</span>
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>I&apos;ve Verified My Email</span>
+                          </>
+                        )}
+                      </button>
 
-              <div className="mt-5 pt-4 border-t border-slate-100 grid grid-cols-2 gap-3 text-xs text-slate-600">
-                <div className="flex items-start gap-2">
-                  <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                  <span>2 free project credits on signup</span>
-                </div>
-                <div className="flex items-start gap-2">
-                  <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                  <span>+2 credits per verified referral</span>
+                      <button
+                        type="button"
+                        disabled={isResendingVerify || verifyCooldown > 0}
+                        onClick={() => void handleResendVerification()}
+                        className="w-full min-h-[44px] px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-100 bg-white/8 hover:bg-white/12 border border-white/15 rounded-xl transition-all inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
+                      >
+                        {isResendingVerify ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Sending verification email...</span>
+                          </>
+                        ) : verifyCooldown > 0 ? (
+                          <>
+                            <RefreshCw className="w-4 h-4" />
+                            <span>Resend Verification Email ({verifyCooldown}s)</span>
+                          </>
+                        ) : (
+                          <>
+                            <RefreshCw className="w-4 h-4" />
+                            <span>Resend Verification Email</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="pt-3 border-t border-white/10 flex items-center justify-between text-xs text-slate-400">
+                      <span>Wrong email address?</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleSwitchAccountFromVerify()}
+                        className="text-cyan-300 hover:text-cyan-200 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Sign Out &amp; Switch</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : mode === 'forgot' ? (
+                  /* FORGOT PASSWORD VIEW */
+                  <div className="space-y-5 animate-[fadeIn_180ms_ease-out]">
+                    <button
+                      type="button"
+                      onClick={() => switchMode('login')}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-300 hover:text-cyan-200 transition-colors cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Back to Login</span>
+                    </button>
+
+                    <div>
+                      <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-500/20 to-violet-500/25 border border-indigo-400/30 flex items-center justify-center mb-3.5">
+                        <KeyRound className="w-5 h-5 text-cyan-300" />
+                      </div>
+                      <h1 className="text-2xl font-display font-bold tracking-tight text-white">
+                        Reset your password
+                      </h1>
+                      <p className="mt-1.5 text-xs sm:text-sm text-slate-300 leading-relaxed">
+                        Enter the email address associated with your Data clean AI account and we&apos;ll send you a secure password reset link.
+                      </p>
+                    </div>
+
+                    {errorMsg && (
+                      <div
+                        role="alert"
+                        className="p-3.5 rounded-xl bg-rose-500/12 border border-rose-400/35 text-xs sm:text-sm text-rose-200 flex items-start gap-2.5"
+                      >
+                        <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                        <span>{errorMsg}</span>
+                      </div>
+                    )}
+
+                    {successMsg && (
+                      <div
+                        role="status"
+                        className="p-3.5 rounded-xl bg-emerald-500/12 border border-emerald-400/35 text-xs sm:text-sm text-emerald-200 flex items-start gap-2.5"
+                      >
+                        <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+                        <span>{successMsg}</span>
+                      </div>
+                    )}
+
+                    <form onSubmit={handleForgotSubmit} className="space-y-4" noValidate>
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="auth-reset-email"
+                          className="block text-xs font-semibold text-slate-200"
+                        >
+                          Email Address
+                        </label>
+                        <div className="relative">
+                          <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            id="auth-reset-email"
+                            type="email"
+                            autoComplete="email"
+                            required
+                            value={resetEmail}
+                            onChange={(e) => {
+                              setResetEmail(e.target.value);
+                              if (errorMsg) setErrorMsg(null);
+                            }}
+                            placeholder="you@company.com"
+                            className="w-full min-h-[46px] pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-slate-400 bg-white/6 border border-white/15 focus:border-cyan-400 focus:bg-white/10 rounded-xl focus:outline-none transition-colors"
+                          />
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={isSubmitting || resetCooldown > 0}
+                        className="w-full min-h-[46px] px-4 py-3 text-sm font-semibold text-white bg-gradient-to-r from-cyan-500 via-blue-600 to-violet-600 hover:from-cyan-400 hover:via-blue-500 hover:to-violet-500 rounded-xl shadow-lg shadow-blue-950/50 transition-all inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        {isSubmitting ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Sending reset link...</span>
+                          </>
+                        ) : resetCooldown > 0 ? (
+                          <span>Resend link in {resetCooldown}s</span>
+                        ) : (
+                          <>
+                            <span>{resetSent ? 'Send Another Reset Link' : 'Send Reset Link'}</span>
+                            <ArrowRight className="w-4 h-4" />
+                          </>
+                        )}
+                      </button>
+                    </form>
+                  </div>
+                ) : (
+                  /* LOGIN & SIGN UP VIEW */
+                  <div className="space-y-5">
+                    {/* Header + Segmented Login / Sign Up Switcher */}
+                    <div className="space-y-4">
+                      <div>
+                        <h1 className="text-2xl sm:text-[26px] font-display font-extrabold tracking-tight text-white">
+                          {mode === 'login' ? 'Welcome back' : 'Create your account'}
+                        </h1>
+                        <p className="mt-1 text-xs sm:text-sm text-slate-300">
+                          {mode === 'login'
+                            ? 'Sign in to Data clean AI to access your datasets, projects, and reports.'
+                            : 'Start with 2 free project credits — clean, analyze, and export with AI.'}
+                        </p>
+                      </div>
+
+                      <div
+                        role="tablist"
+                        aria-label="Authentication mode"
+                        className="grid grid-cols-2 p-1 rounded-2xl bg-[#060d24] border border-white/10"
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={mode === 'login'}
+                          onClick={() => switchMode('login')}
+                          className={`min-h-[40px] py-2 text-xs sm:text-sm font-semibold rounded-xl transition-all cursor-pointer ${
+                            mode === 'login'
+                              ? 'bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-950/60'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          Log In
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={mode === 'signup'}
+                          onClick={() => switchMode('signup')}
+                          className={`min-h-[40px] py-2 text-xs sm:text-sm font-semibold rounded-xl transition-all cursor-pointer ${
+                            mode === 'signup'
+                              ? 'bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-950/60'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          Sign Up
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Error / Success Alerts */}
+                    {errorMsg && (
+                      <div
+                        role="alert"
+                        className="p-3.5 rounded-xl bg-rose-500/12 border border-rose-400/35 text-xs sm:text-sm text-rose-200 space-y-2"
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                          <span>{errorMsg}</span>
+                        </div>
+                        {requiresConsoleHint && (
+                          <p className="text-[11px] text-rose-200/85 pl-6">
+                            You can continue right now with <strong>Continue with Google</strong> below while Email/Password is being enabled in Firebase Console.
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {successMsg && (
+                      <div
+                        role="status"
+                        className="p-3.5 rounded-xl bg-emerald-500/12 border border-emerald-400/35 text-xs sm:text-sm text-emerald-200 flex items-start gap-2.5"
+                      >
+                        <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+                        <span>{successMsg}</span>
+                      </div>
+                    )}
+
+                    {/* LOGIN FORM */}
+                    {mode === 'login' ? (
+                      <form
+                        key="login-form"
+                        onSubmit={handleLoginSubmit}
+                        className="space-y-4 animate-[fadeIn_180ms_ease-out]"
+                        noValidate
+                      >
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="login-email"
+                            className="block text-xs font-semibold text-slate-200"
+                          >
+                            Email Address
+                          </label>
+                          <div className="relative">
+                            <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              id="login-email"
+                              type="email"
+                              autoComplete="email"
+                              required
+                              value={loginEmail}
+                              onChange={(e) => {
+                                setLoginEmail(e.target.value);
+                                if (errorMsg) setErrorMsg(null);
+                              }}
+                              placeholder="name@company.com"
+                              className="w-full min-h-[46px] pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-slate-400 bg-white/6 border border-white/15 focus:border-cyan-400 focus:bg-white/10 rounded-xl focus:outline-none transition-colors"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <label
+                              htmlFor="login-password"
+                              className="block text-xs font-semibold text-slate-200"
+                            >
+                              Password
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => switchMode('forgot')}
+                              className="text-xs font-semibold text-cyan-300 hover:text-cyan-200 transition-colors cursor-pointer"
+                            >
+                              Forgot Password?
+                            </button>
+                          </div>
+                          <div className="relative">
+                            <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              id="login-password"
+                              type={showLoginPassword ? 'text' : 'password'}
+                              autoComplete="current-password"
+                              required
+                              value={loginPassword}
+                              onChange={(e) => {
+                                setLoginPassword(e.target.value);
+                                if (errorMsg) setErrorMsg(null);
+                              }}
+                              placeholder="Enter your password"
+                              className="w-full min-h-[46px] pl-10 pr-11 py-2.5 text-sm text-white placeholder:text-slate-400 bg-white/6 border border-white/15 focus:border-cyan-400 focus:bg-white/10 rounded-xl focus:outline-none transition-colors"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowLoginPassword((prev) => !prev)}
+                              aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
+                            >
+                              {showLoginPassword ? (
+                                <EyeOff className="w-4 h-4" />
+                              ) : (
+                                <Eye className="w-4 h-4" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-3 pt-0.5">
+                          <label className="inline-flex items-center gap-2.5 text-xs sm:text-sm text-slate-300 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={rememberMe}
+                              onChange={(e) => setRememberMe(e.target.checked)}
+                              className="w-4 h-4 rounded border-white/25 bg-white/10 text-cyan-400 focus:ring-cyan-400 focus:ring-offset-0 cursor-pointer"
+                            />
+                            <span>Remember me on this device</span>
+                          </label>
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={isSubmitting || isGoogleLoading}
+                          className="w-full min-h-[48px] px-4 py-3 text-sm font-semibold text-white bg-gradient-to-r from-cyan-500 via-blue-600 to-violet-600 hover:from-cyan-400 hover:via-blue-500 hover:to-violet-500 rounded-xl shadow-lg shadow-blue-950/60 transition-all inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                        >
+                          {isSubmitting ? (
+                            <>
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                              <span>Logging in...</span>
+                            </>
+                          ) : (
+                            <>
+                              <span>Log In</span>
+                              <ArrowRight className="w-4 h-4" />
+                            </>
+                          )}
+                        </button>
+                      </form>
+                    ) : (
+                      /* SIGN UP FORM */
+                      <form
+                        key="signup-form"
+                        onSubmit={handleSignupSubmit}
+                        className="space-y-3.5 animate-[fadeIn_180ms_ease-out]"
+                        noValidate
+                      >
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="signup-name"
+                            className="block text-xs font-semibold text-slate-200"
+                          >
+                            Full Name
+                          </label>
+                          <div className="relative">
+                            <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              id="signup-name"
+                              type="text"
+                              autoComplete="name"
+                              required
+                              value={fullName}
+                              onChange={(e) => {
+                                setFullName(e.target.value);
+                                if (errorMsg) setErrorMsg(null);
+                              }}
+                              placeholder="Alex Morgan"
+                              className="w-full min-h-[44px] pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-slate-400 bg-white/6 border border-white/15 focus:border-cyan-400 focus:bg-white/10 rounded-xl focus:outline-none transition-colors"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="signup-email"
+                            className="block text-xs font-semibold text-slate-200"
+                          >
+                            Email Address
+                          </label>
+                          <div className="relative">
+                            <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              id="signup-email"
+                              type="email"
+                              autoComplete="email"
+                              required
+                              value={signupEmail}
+                              onChange={(e) => {
+                                setSignupEmail(e.target.value);
+                                if (errorMsg) setErrorMsg(null);
+                              }}
+                              placeholder="alex@company.com"
+                              className="w-full min-h-[44px] pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-slate-400 bg-white/6 border border-white/15 focus:border-cyan-400 focus:bg-white/10 rounded-xl focus:outline-none transition-colors"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="signup-password"
+                            className="block text-xs font-semibold text-slate-200"
+                          >
+                            Password
+                          </label>
+                          <div className="relative">
+                            <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              id="signup-password"
+                              type={showSignupPassword ? 'text' : 'password'}
+                              autoComplete="new-password"
+                              required
+                              value={signupPassword}
+                              onChange={(e) => {
+                                setSignupPassword(e.target.value);
+                                if (errorMsg) setErrorMsg(null);
+                              }}
+                              placeholder="Create a strong password"
+                              className="w-full min-h-[44px] pl-10 pr-11 py-2.5 text-sm text-white placeholder:text-slate-400 bg-white/6 border border-white/15 focus:border-cyan-400 focus:bg-white/10 rounded-xl focus:outline-none transition-colors"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowSignupPassword((prev) => !prev)}
+                              aria-label={showSignupPassword ? 'Hide password' : 'Show password'}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
+                            >
+                              {showSignupPassword ? (
+                                <EyeOff className="w-4 h-4" />
+                              ) : (
+                                <Eye className="w-4 h-4" />
+                              )}
+                            </button>
+                          </div>
+
+                          {/* Real-time Password Strength Meter & Checklist */}
+                          {signupPassword.length > 0 && (
+                            <div className="pt-1.5 space-y-2">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="text-slate-400">Password strength</span>
+                                <span className={`font-semibold ${strengthTextClass}`}>
+                                  {passwordStrength.label}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-4 gap-1.5">
+                                {[1, 2, 3, 4].map((bar) => (
+                                  <div
+                                    key={bar}
+                                    className={`h-1.5 rounded-full transition-colors ${
+                                      passwordStrength.score >= bar
+                                        ? strengthColorClass
+                                        : 'bg-white/10'
+                                    }`}
+                                  />
+                                ))}
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px]">
+                                {passwordStrength.checks.slice(0, 4).map((rule) => (
+                                  <span
+                                    key={rule.id}
+                                    className={`inline-flex items-center gap-1 ${
+                                      rule.met ? 'text-emerald-300' : 'text-slate-400'
+                                    }`}
+                                  >
+                                    <Check
+                                      className={`w-3 h-3 shrink-0 ${
+                                        rule.met ? 'opacity-100' : 'opacity-35'
+                                      }`}
+                                    />
+                                    <span>{rule.label}</span>
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="signup-confirm-password"
+                            className="block text-xs font-semibold text-slate-200"
+                          >
+                            Confirm Password
+                          </label>
+                          <div className="relative">
+                            <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              id="signup-confirm-password"
+                              type={showConfirmPassword ? 'text' : 'password'}
+                              autoComplete="new-password"
+                              required
+                              value={confirmPassword}
+                              onChange={(e) => {
+                                setConfirmPassword(e.target.value);
+                                if (errorMsg) setErrorMsg(null);
+                              }}
+                              placeholder="Re-enter your password"
+                              className={`w-full min-h-[44px] pl-10 pr-11 py-2.5 text-sm text-white placeholder:text-slate-400 bg-white/6 border rounded-xl focus:outline-none transition-colors ${
+                                confirmPassword.length > 0
+                                  ? passwordsMatch
+                                    ? 'border-emerald-400/60 focus:border-emerald-400'
+                                    : 'border-rose-400/60 focus:border-rose-400'
+                                  : 'border-white/15 focus:border-cyan-400 focus:bg-white/10'
+                              }`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowConfirmPassword((prev) => !prev)}
+                              aria-label={
+                                showConfirmPassword
+                                  ? 'Hide confirm password'
+                                  : 'Show confirm password'
+                              }
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
+                            >
+                              {showConfirmPassword ? (
+                                <EyeOff className="w-4 h-4" />
+                              ) : (
+                                <Eye className="w-4 h-4" />
+                              )}
+                            </button>
+                          </div>
+                          {confirmPassword.length > 0 && (
+                            <p
+                              className={`text-[11px] font-medium ${
+                                passwordsMatch ? 'text-emerald-300' : 'text-rose-300'
+                              }`}
+                            >
+                              {passwordsMatch
+                                ? 'Passwords match'
+                                : 'Passwords do not match yet'}
+                            </p>
+                          )}
+                        </div>
+
+                        {/* Collapsible Optional Referral Code */}
+                        <div className="pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setShowReferralInput((prev) => !prev)}
+                            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-cyan-200 transition-colors cursor-pointer"
+                          >
+                            <Gift className="w-3.5 h-3.5 text-cyan-300" />
+                            <span>Have a referral code? (Optional)</span>
+                            {showReferralInput ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+
+                          {showReferralInput && (
+                            <div className="mt-2">
+                              <input
+                                id="signup-referral"
+                                type="text"
+                                value={referralCode}
+                                onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
+                                maxLength={12}
+                                placeholder="e.g. DC7K9M2P"
+                                className="w-full min-h-[42px] px-3.5 py-2 text-xs font-mono tracking-wider uppercase text-white placeholder:text-slate-400 bg-white/6 border border-white/15 focus:border-cyan-400 rounded-xl focus:outline-none"
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={isSubmitting || isGoogleLoading}
+                          className="w-full min-h-[48px] px-4 py-3 text-sm font-semibold text-white bg-gradient-to-r from-cyan-500 via-blue-600 to-violet-600 hover:from-cyan-400 hover:via-blue-500 hover:to-violet-500 rounded-xl shadow-lg shadow-blue-950/60 transition-all inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                        >
+                          {isSubmitting ? (
+                            <>
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                              <span>Creating account...</span>
+                            </>
+                          ) : (
+                            <>
+                              <span>Create Account</span>
+                              <ArrowRight className="w-4 h-4" />
+                            </>
+                          )}
+                        </button>
+                      </form>
+                    )}
+
+                    {/* Divider */}
+                    <div className="relative flex items-center py-0.5">
+                      <div className="flex-grow border-t border-white/12" />
+                      <span className="mx-3 text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                        Or continue with
+                      </span>
+                      <div className="flex-grow border-t border-white/12" />
+                    </div>
+
+                    {/* Google Sign-In Button */}
+                    <button
+                      type="button"
+                      disabled={isSubmitting || isGoogleLoading}
+                      onClick={() => void handleGoogleSignIn()}
+                      className="w-full min-h-[46px] px-4 py-2.5 text-sm font-semibold text-slate-900 bg-white hover:bg-slate-100 rounded-xl shadow-sm transition-all inline-flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
+                    >
+                      {isGoogleLoading ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                          <span>Connecting to Google...</span>
+                        </>
+                      ) : (
+                        <>
+                          <GoogleMark />
+                          <span>Continue with Google</span>
+                        </>
+                      )}
+                    </button>
+
+                    {/* Switch Link between Login & Sign Up */}
+                    <div className="pt-1 text-center text-xs sm:text-sm text-slate-300">
+                      {mode === 'login' ? (
+                        <>
+                          New to Data clean AI?{' '}
+                          <button
+                            type="button"
+                            onClick={() => switchMode('signup')}
+                            className="font-semibold text-cyan-300 hover:text-cyan-200 underline underline-offset-4 cursor-pointer"
+                          >
+                            Create an account
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          Already have an account?{' '}
+                          <button
+                            type="button"
+                            onClick={() => switchMode('login')}
+                            className="font-semibold text-cyan-300 hover:text-cyan-200 underline underline-offset-4 cursor-pointer"
+                          >
+                            Log in
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Subtle Security Footer */}
+                <div className="pt-4 border-t border-white/10 flex items-center gap-2 text-[11px] text-slate-400">
+                  <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
+                  <span>
+                    Protected by Firebase Authentication, encrypted sessions, and private workspace isolation.
+                  </span>
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Right Column: Live Mechanism-to-Outcome Interactive Preview */}
-          <div
-            id="workflow"
-            className="lg:col-span-7 bg-white border border-indigo-100 rounded-2xl p-6 sm:p-8 shadow-md shadow-indigo-950/5 flex flex-col justify-between"
-          >
-            <div>
-              <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-200">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">
-                    Before &amp; After Cleaning Preview
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Customer Leads Sample · 4 source rows · 1 duplicate removed · 3 rows standardized
-                  </p>
+          {/* RIGHT COLUMN: Futuristic Data clean AI Live Showcase */}
+          <div className="lg:col-span-7 space-y-6">
+            <div className="space-y-3">
+              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-cyan-300">
+                Data clean AI Workspace
+              </p>
+              <h2 className="text-3xl sm:text-4xl lg:text-[42px] font-display font-extrabold tracking-tight leading-[1.12] text-white">
+                Turn messy files into{' '}
+                <span className="bg-gradient-to-r from-cyan-300 via-blue-400 to-violet-400 bg-clip-text text-transparent">
+                  verified insights
+                </span>{' '}
+                in seconds.
+              </h2>
+              <p className="text-sm sm:text-base text-slate-300 max-w-2xl leading-relaxed">
+                Upload Excel, CSV, or PDF files to deduplicate records, standardize dates and contacts, inspect visual analytics, and export presentation-ready PDF &amp; Excel reports.
+              </p>
+            </div>
+
+            {/* Interactive Before / After Cleaning Preview Card */}
+            <div className="rounded-3xl bg-[#0a1433]/80 backdrop-blur-xl border border-white/12 shadow-2xl shadow-blue-950/40 overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-3 bg-white/[0.03]">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-cyan-500/20 to-violet-500/25 border border-cyan-400/25 flex items-center justify-center">
+                    <Table2 className="w-4 h-4 text-cyan-300" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-white">Customer_Leads_Q1.xlsx</p>
+                    <p className="text-[11px] text-slate-400">
+                      Live Before &amp; After AI transformation preview
+                    </p>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-1 p-1 bg-indigo-50/75 rounded-xl">
+                <div className="inline-flex p-1 rounded-xl bg-[#050b1d] border border-white/10">
                   <button
                     type="button"
-                    onClick={() => setPreviewMode('before')}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                      previewMode === 'before'
-                        ? 'bg-white text-indigo-700 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                    onClick={() => setPreviewTab('before')}
+                    className={`px-3 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                      previewTab === 'before'
+                        ? 'bg-white/14 text-white'
+                        : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    Raw Input
+                    Before
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPreviewMode('after')}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                      previewMode === 'after'
-                        ? 'bg-white text-indigo-700 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                    onClick={() => setPreviewTab('after')}
+                    className={`px-3 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                      previewTab === 'after'
+                        ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white'
+                        : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    Cleaned Output
+                    After AI Clean
                   </button>
                 </div>
               </div>
 
-              <div className="mt-5 overflow-x-auto">
-                <table className="w-full text-left border-collapse">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500">
-                      <th className="py-2.5 pr-4">Full Name</th>
-                      <th className="py-2.5 pr-4">Email</th>
-                      <th className="py-2.5 pr-4">Signup Date</th>
-                      <th className="py-2.5 text-right">Audit Action</th>
+                    <tr className="border-b border-white/10 text-[11px] font-semibold uppercase tracking-wider text-slate-400 bg-white/[0.02]">
+                      <th className="py-2.5 px-4">Customer Name</th>
+                      <th className="py-2.5 px-4">Order Date</th>
+                      <th className="py-2.5 px-4">Email</th>
+                      <th className="py-2.5 px-4 text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 text-sm">
-                    {PREVIEW_ROWS.map((row, idx) => (
-                      <tr
-                        key={idx}
-                        className={
-                          previewMode === 'after' && row.status === 'Deduplicated'
-                            ? 'bg-rose-50/40 text-slate-400 line-through'
-                            : 'hover:bg-indigo-50/30'
-                        }
-                      >
-                        <td className="py-3 pr-4 font-medium whitespace-nowrap">
-                          {previewMode === 'before' ? row.rawName : row.cleanName}
-                        </td>
-                        <td className="py-3 pr-4 font-mono text-xs text-slate-600 whitespace-nowrap">
-                          {previewMode === 'before' ? row.rawEmail : row.cleanEmail}
-                        </td>
-                        <td className="py-3 pr-4 font-mono text-xs tabular-nums whitespace-nowrap">
-                          {previewMode === 'before' ? row.rawDate : row.cleanDate}
-                        </td>
-                        <td className="py-3 text-right text-xs font-semibold whitespace-nowrap">
-                          <span
-                            className={
-                              previewMode === 'before'
-                                ? 'text-amber-700'
-                                : row.status === 'Deduplicated'
-                                  ? 'text-rose-600'
-                                  : 'text-emerald-700'
-                            }
+                  <tbody className="divide-y divide-white/8">
+                    {PREVIEW_ROWS.map((row) => {
+                      const isRemoved = previewTab === 'after' && row.status === 'Deduplicated';
+                      return (
+                        <tr
+                          key={row.rawName}
+                          className={
+                            isRemoved
+                              ? 'bg-rose-500/[0.06] text-slate-400'
+                              : 'hover:bg-white/[0.03] transition-colors'
+                          }
+                        >
+                          <td
+                            className={`py-2.5 px-4 font-medium ${
+                              isRemoved
+                                ? 'line-through text-rose-300/80'
+                                : previewTab === 'before'
+                                  ? 'font-mono text-amber-200/90'
+                                  : 'text-white'
+                            }`}
                           >
-                            {previewMode === 'before' ? 'Needs review' : row.status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                            {previewTab === 'before' ? row.rawName : row.cleanName}
+                          </td>
+                          <td
+                            className={`py-2.5 px-4 font-mono tabular-nums ${
+                              previewTab === 'before' ? 'text-slate-300' : 'text-cyan-200'
+                            }`}
+                          >
+                            {previewTab === 'before' ? row.rawDate : row.cleanDate}
+                          </td>
+                          <td
+                            className={`py-2.5 px-4 font-mono ${
+                              previewTab === 'before' ? 'text-slate-300' : 'text-slate-200'
+                            }`}
+                          >
+                            {previewTab === 'before' ? row.rawEmail : row.cleanEmail}
+                          </td>
+                          <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                            <span
+                              className={`text-[11px] font-semibold ${
+                                row.status === 'Deduplicated'
+                                  ? 'text-rose-300'
+                                  : 'text-emerald-300'
+                              }`}
+                            >
+                              {previewTab === 'before' ? 'Needs Fix' : row.status}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
+
+              <div className="px-5 py-3 border-t border-white/10 bg-white/[0.02] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 text-emerald-300 font-medium">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>98.4% Data Quality Score after AI cleaning</span>
+                </span>
+                <span className="font-mono text-slate-400">
+                  2 free project credits on signup
+                </span>
+              </div>
             </div>
 
-            {/* Bottom 3-Column Feature Strip */}
-            <div
-              id="credits"
-              className="mt-8 pt-6 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-6"
-            >
-              <div>
-                <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center">
-                  <Table2 className="w-4 h-4" />
+            {/* 3-Column Feature Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10 backdrop-blur-md space-y-2">
+                <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-400/25 flex items-center justify-center">
+                  <Sparkles className="w-4 h-4 text-cyan-300" />
                 </div>
-                <h3 className="mt-3 text-sm font-bold text-slate-900">Smart Data Cleaner</h3>
-                <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                  Upload CSV, Excel, PDF, DOCX, JSON, or TXT to deduplicate rows, validate PINs, and inspect every cell diff.
+                <h3 className="text-sm font-bold text-white">AI Cleaning Engine</h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Detect duplicates, repair missing values, and review cell-by-cell diffs before applying.
                 </p>
               </div>
-              <div id="data-entry">
-                <div className="w-9 h-9 rounded-xl bg-violet-50 text-violet-700 flex items-center justify-center">
-                  <Layers className="w-4 h-4" />
+
+              <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10 backdrop-blur-md space-y-2">
+                <div className="w-9 h-9 rounded-xl bg-blue-500/15 border border-blue-400/25 flex items-center justify-center">
+                  <BarChart3 className="w-4 h-4 text-blue-300" />
                 </div>
-                <h3 className="mt-3 text-sm font-bold text-slate-900">AI Data Entry</h3>
-                <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                  Extract structured rows from invoices, notes, or images—and run natural-language commands in English, Hindi, or Bengali.
+                <h3 className="text-sm font-bold text-white">Visual Analytics</h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Interactive KPI cards, bar/line/pie charts, and statistical summaries built automatically.
                 </p>
               </div>
-              <div id="security">
-                <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
-                  <ShieldCheck className="w-4 h-4" />
+
+              <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10 backdrop-blur-md space-y-2">
+                <div className="w-9 h-9 rounded-xl bg-violet-500/15 border border-violet-400/25 flex items-center justify-center">
+                  <Download className="w-4 h-4 text-violet-300" />
                 </div>
-                <h3 className="mt-3 text-sm font-bold text-slate-900">Protected Workspace</h3>
-                <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                  Original files stay read-only while project credits and referrals are enforced atomically in Cloud Firestore.
+                <h3 className="text-sm font-bold text-white">PDF &amp; Excel Export</h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Download board-ready PDF reports with embedded charts alongside clean XLSX and CSV files.
                 </p>
               </div>
             </div>

@@ -1,6 +1,6 @@
 {
-  "name": "Smart DataClean AI",
-  "short_name": "DataClean AI",
+  "name": "Data clean AI",
+  "short_name": "Data clean AI",
   "description": "AI-powered data cleaning platform for spreadsheets, CSV, Excel, and document datasets.",
   "start_url": "/",
   "display": "standalone",
