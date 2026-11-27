@@ -489,6 +489,7 @@ function normalizeServerParsedFile(
 function sendUploadXhr(
   file: File,
   token: string,
+  idempotencyKey: string,
   onProgress?: (percent: number, stage: string) => void
 ): Promise<UploadXhrResult> {
   const formData = new FormData();
@@ -502,6 +503,7 @@ function sendUploadXhr(
     xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     xhr.setRequestHeader('Accept', 'application/json');
     xhr.setRequestHeader('X-Client-Retry-Managed', '1');
+    xhr.setRequestHeader('X-Request-Idempotency-Key', idempotencyKey);
 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && onProgress) {
@@ -643,6 +645,7 @@ export async function uploadAndParseFile(
 
   const maxRetries = 3;
   const canParseLocally = isLocallyParseableFile(file.name);
+  const uploadIdempotencyKey = `upload_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
   activeFileUploads.add(uploadKey);
 
   try {
@@ -652,11 +655,11 @@ export async function uploadAndParseFile(
       let result: UploadXhrResult;
       try {
         let token = await user.getIdToken(false);
-        result = await sendUploadXhr(file, token, onProgress);
+        result = await sendUploadXhr(file, token, uploadIdempotencyKey, onProgress);
 
         if (result.status === 401) {
           token = await user.getIdToken(true);
-          result = await sendUploadXhr(file, token, onProgress);
+          result = await sendUploadXhr(file, token, uploadIdempotencyKey, onProgress);
         }
       } catch (xhrErr) {
         const apiErr =
@@ -746,7 +749,8 @@ export async function uploadAndParseFile(
       });
       lastError = apiErr;
 
-      const shouldAutoRetry = result.status === 503 || result.status === 504;
+      const shouldAutoRetry =
+        (result.status === 503 || result.status === 504) && result.data?.retryable !== false;
       if (shouldAutoRetry && attempt < maxRetries) {
         const delayMs = computeClientRetryDelayMs(attempt + 1, result.retryAfterSeconds);
         const delaySec = Math.max(1, Math.round(delayMs / 1000));

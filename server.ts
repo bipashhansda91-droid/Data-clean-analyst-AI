@@ -15,6 +15,22 @@ import {
   resolvePrimaryGeminiModel,
   sendClassifiedAiError,
 } from './src/utils/geminiResilience.ts';
+import {
+  saasStore,
+  SaasEnforcementError,
+} from './server/saasStore.ts';
+import {
+  PLAN_ORDER,
+  type PublicUsageRecord,
+  type SaasPlanId,
+} from './src/shared/saasPlans.ts';
+
+interface SaasAuthContext {
+  uid: string;
+  email?: string;
+  displayName?: string;
+  emailVerified?: boolean;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,6 +51,7 @@ interface AuthenticatedRequest extends Request {
   authUser?: {
     uid: string;
     email?: string;
+    displayName?: string;
     emailVerified?: boolean;
   };
 }
@@ -90,6 +107,7 @@ async function requireFirebaseAuth(
     req.authUser = {
       uid,
       email: typeof payload.email === 'string' ? payload.email : undefined,
+      displayName: typeof payload.name === 'string' ? payload.name : undefined,
       emailVerified: Boolean(payload.email_verified),
     };
     next();
@@ -97,6 +115,135 @@ async function requireFirebaseAuth(
     console.error('Firebase token verification failed:', err);
     res.status(401).json({ error: 'Invalid or expired Firebase authentication token.' });
   }
+}
+
+function toSaasAuth(req: AuthenticatedRequest): SaasAuthContext {
+  return {
+    uid: req.authUser?.uid || '',
+    email: req.authUser?.email,
+    displayName: req.authUser?.displayName,
+    emailVerified: req.authUser?.emailVerified,
+  };
+}
+
+function requireAdminAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  if (!req.authUser || !saasStore.isAdminUser(toSaasAuth(req))) {
+    res.status(403).json({
+      error: 'Administrator access is required to view or manage platform controls.',
+      code: 'ADMIN_REQUIRED',
+      retryable: false,
+    });
+    return;
+  }
+  next();
+}
+
+function handleRouteError(res: Response, err: unknown, routeLabel: string): void {
+  if (err instanceof SaasEnforcementError) {
+    res.status(err.status).json({
+      error: err.message,
+      code: err.code,
+      status: err.status,
+      retryable: false,
+      ...(err.details ? { details: err.details } : {}),
+    });
+    return;
+  }
+  sendClassifiedAiError(res, err, routeLabel);
+}
+
+function extractGeminiTokenUsage(
+  response: { text?: string; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number } },
+  fallbackInputChars: number
+): { inputTokens: number; outputTokens: number } {
+  const meta = response.usageMetadata;
+  const promptTokens =
+    typeof meta?.promptTokenCount === 'number' && Number.isFinite(meta.promptTokenCount) && meta.promptTokenCount > 0
+      ? Math.round(meta.promptTokenCount)
+      : Math.max(1, Math.ceil(Math.max(1, fallbackInputChars) / 4));
+  const rawOutput =
+    (typeof meta?.candidatesTokenCount === 'number' && Number.isFinite(meta.candidatesTokenCount)
+      ? meta.candidatesTokenCount
+      : 0) +
+    (typeof meta?.thoughtsTokenCount === 'number' && Number.isFinite(meta.thoughtsTokenCount)
+      ? meta.thoughtsTokenCount
+      : 0);
+  const outputTokens =
+    rawOutput > 0
+      ? Math.round(rawOutput)
+      : Math.max(1, Math.ceil(Math.max(1, (response.text || '').length) / 4));
+  return {
+    inputTokens: Math.max(0, promptTokens),
+    outputTokens: Math.max(0, outputTokens),
+  };
+}
+
+async function executeGuardedGeminiCall<T extends { text?: string; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number } }>(
+  req: AuthenticatedRequest,
+  meta: {
+    action: string;
+    fileName?: string;
+    estimatedInputChars: number;
+    estimatedOutputTokens?: number;
+  },
+  invoke: (model: string) => Promise<T>
+): Promise<T> {
+  const model = resolvePrimaryGeminiModel();
+  const authCtx = toSaasAuth(req);
+  const estimatedInputTokens = Math.max(50, Math.ceil(Math.max(1, meta.estimatedInputChars) / 4));
+  const reservation = await saasStore.reserveAiExecution(authCtx, {
+    estimatedInputTokens,
+    estimatedOutputTokens: meta.estimatedOutputTokens ?? 1200,
+    model,
+  });
+
+  try {
+    const response = await invoke(model);
+    const usage = extractGeminiTokenUsage(response, meta.estimatedInputChars);
+    const normalizedAction: PublicUsageRecord['action'] =
+      meta.action === 'ai_clean' ||
+      meta.action === 'ai_extract' ||
+      meta.action === 'ai_transform' ||
+      meta.action === 'ai_analysis' ||
+      meta.action === 'ai_support' ||
+      meta.action === 'file_upload'
+        ? meta.action
+        : meta.action.includes('support')
+          ? 'ai_support'
+          : meta.action.includes('extract') || meta.action.includes('pdf')
+            ? 'ai_extract'
+            : meta.action.includes('transform')
+              ? 'ai_transform'
+              : meta.action.includes('analy')
+                ? 'ai_analysis'
+                : 'ai_clean';
+    await saasStore.settleAiExecution(authCtx, {
+      reservationId: reservation.reservationId,
+      action: normalizedAction,
+      fileName: meta.fileName || 'Workspace dataset',
+      model,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+    });
+    return response;
+  } catch (err) {
+    saasStore.releaseAiReservation(reservation.reservationId);
+    throw err;
+  }
+}
+
+function resolveAppBaseUrl(req: Request): string {
+  const configured = (process.env.APP_URL || '').trim();
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return configured.replace(/\/+$/, '');
+  }
+  const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() || req.protocol || 'http';
+  const host = (req.headers['x-forwarded-host'] as string)?.split(',')[0]?.trim() || req.get('host') || 'localhost:3000';
+  return `${proto}://${host}`.replace(/\/+$/, '');
 }
 
 function parseJsonSafely<T>(raw: string | undefined, fallback: T): T {
@@ -165,6 +312,59 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
   next();
 });
+
+// Stripe Webhook MUST receive raw Buffer BEFORE express.json() for cryptographic HMAC-SHA256 verification
+app.post(
+  '/api/webhooks/stripe',
+  express.raw({ type: 'application/json', limit: '2mb' }),
+  async (req: Request, res: Response) => {
+    try {
+      const webhookSecret = (process.env.STRIPE_WEBHOOK_SECRET || '').trim();
+      if (!webhookSecret) {
+        res.status(503).json({
+          error: 'Stripe webhook secret is not configured on the server.',
+          code: 'WEBHOOK_NOT_CONFIGURED',
+        });
+        return;
+      }
+
+      const sigHeader = req.headers['stripe-signature'];
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(String(req.body || ''), 'utf8');
+      const verified = saasStore.verifyStripeWebhookSignature(
+        rawBody,
+        typeof sigHeader === 'string' ? sigHeader : undefined,
+        webhookSecret
+      );
+      if (!verified) {
+        res.status(400).json({
+          error: 'Invalid Stripe webhook signature.',
+          code: 'INVALID_WEBHOOK_SIGNATURE',
+        });
+        return;
+      }
+
+      let event: Parameters<typeof saasStore.processVerifiedStripeEvent>[0];
+      try {
+        event = JSON.parse(rawBody.toString('utf8')) as Parameters<typeof saasStore.processVerifiedStripeEvent>[0];
+      } catch {
+        res.status(400).json({ error: 'Invalid JSON payload in Stripe webhook.' });
+        return;
+      }
+
+      if (!event || typeof event.id !== 'string' || typeof event.type !== 'string') {
+        res.status(400).json({ error: 'Malformed Stripe webhook event payload.' });
+        return;
+      }
+
+      const result = await saasStore.processVerifiedStripeEvent(event);
+      res.json({ received: true, ...result });
+    } catch (err) {
+      console.error('Stripe webhook processing error:', err);
+      res.status(500).json({ error: 'Webhook processing failed.' });
+    }
+  }
+);
+
 app.use(express.json({ limit: '12mb' }));
 
 // Per-user sliding window rate limiter (45 requests / 60s) to guard AI/parse endpoints
@@ -537,8 +737,233 @@ function extractLegacyDocText(buffer: Buffer): string {
 }
 
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, service: 'DataClean AI API' });
+  res.json({ ok: true, service: 'Data Clean AI API' });
 });
+
+// ============================================================================
+// PUBLIC PRICING ROUTE — Strictly Customer-Safe (ZERO Internal AI Cost Data)
+// ============================================================================
+app.get('/api/public/plans', (_req: Request, res: Response) => {
+  res.json({
+    plans: saasStore.getPublicPlans(),
+    resetTimezone: 'Asia/Kolkata',
+  });
+});
+
+// ============================================================================
+// AUTHENTICATED USER BILLING, USAGE & SUBSCRIPTION ROUTES
+// ============================================================================
+app.get('/api/billing/me', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const snapshot = await saasStore.getUserBillingSnapshot(toSaasAuth(req));
+    res.json(snapshot);
+  } catch (err) {
+    handleRouteError(res, err, '/api/billing/me');
+  }
+});
+
+app.post(
+  '/api/billing/checkout',
+  requireFirebaseAuth,
+  rateLimitByUid,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { planId } = (req.body || {}) as { planId?: string };
+      if (!planId || !PLAN_ORDER.includes(planId as SaasPlanId)) {
+        res.status(400).json({
+          error: 'Please select a valid subscription plan.',
+          code: 'INVALID_PLAN',
+          retryable: false,
+        });
+        return;
+      }
+      const result = await saasStore.createCheckoutSession(toSaasAuth(req), {
+        planId: planId as SaasPlanId,
+        appBaseUrl: resolveAppBaseUrl(req),
+      });
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, '/api/billing/checkout');
+    }
+  }
+);
+
+app.post(
+  '/api/billing/subscription/cancel',
+  requireFirebaseAuth,
+  rateLimitByUid,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const snapshot = await saasStore.cancelUserSubscription(toSaasAuth(req));
+      res.json(snapshot);
+    } catch (err) {
+      handleRouteError(res, err, '/api/billing/subscription/cancel');
+    }
+  }
+);
+
+// ============================================================================
+// PRIVATE ADMIN-ONLY MANAGEMENT & AI COST BUDGET PROTECTION ROUTES
+// Strictly verified by requireFirebaseAuth + requireAdminAuth
+// ============================================================================
+app.get(
+  '/api/admin/overview',
+  requireFirebaseAuth,
+  requireAdminAuth,
+  async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const snapshot = await saasStore.getAdminDashboardSnapshot();
+      res.json(snapshot);
+    } catch (err) {
+      handleRouteError(res, err, '/api/admin/overview');
+    }
+  }
+);
+
+app.patch(
+  '/api/admin/plans/:planId',
+  requireFirebaseAuth,
+  requireAdminAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const planId = req.params.planId as SaasPlanId;
+      if (!PLAN_ORDER.includes(planId)) {
+        res.status(400).json({ error: 'Invalid plan ID.', code: 'INVALID_PLAN', retryable: false });
+        return;
+      }
+      const body = (req.body || {}) as {
+        monthlyPriceUsd?: number;
+        monthlyInputTokens?: number;
+        monthlyOutputTokens?: number;
+        inputTokenLimit?: number;
+        outputTokenLimit?: number;
+        dailyFileLimit?: number | null;
+        monthlyFileLimit?: number | null;
+        aiCostBudgetUsd?: number | null;
+      };
+      const updated = await saasStore.adminUpdatePlanConfig(toSaasAuth(req), planId, {
+        monthlyPriceUsd: body.monthlyPriceUsd,
+        monthlyInputTokens: body.monthlyInputTokens ?? body.inputTokenLimit,
+        monthlyOutputTokens: body.monthlyOutputTokens ?? body.outputTokenLimit,
+        dailyFileLimit: body.dailyFileLimit,
+        monthlyFileLimit: body.monthlyFileLimit,
+        aiCostBudgetUsd: body.aiCostBudgetUsd,
+      });
+      res.json({ plan: updated });
+    } catch (err) {
+      handleRouteError(res, err, '/api/admin/plans/:planId');
+    }
+  }
+);
+
+app.post(
+  '/api/admin/ai-control',
+  requireFirebaseAuth,
+  requireAdminAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const body = (req.body || {}) as {
+        scope?: 'global' | SaasPlanId;
+        planId?: 'global' | SaasPlanId;
+        paused?: boolean;
+        reason?: string;
+      };
+      const scope = body.scope ?? body.planId;
+      if (!scope || (scope !== 'global' && !PLAN_ORDER.includes(scope))) {
+        res.status(400).json({ error: 'Invalid AI control scope.', retryable: false });
+        return;
+      }
+      const control = await saasStore.adminSetAiProcessingControl(toSaasAuth(req), {
+        planId: scope,
+        paused: Boolean(body.paused),
+        reason: typeof body.reason === 'string' ? body.reason : undefined,
+      });
+      res.json({ aiControl: control });
+    } catch (err) {
+      handleRouteError(res, err, '/api/admin/ai-control');
+    }
+  }
+);
+
+app.post(
+  '/api/admin/users/:uid/suspend',
+  requireFirebaseAuth,
+  requireAdminAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const targetUid = String(req.params.uid || '').trim();
+      const { reason } = (req.body || {}) as { reason?: string };
+      const user = await saasStore.adminSetUserSuspension(toSaasAuth(req), targetUid, true, reason);
+      res.json({ user });
+    } catch (err) {
+      handleRouteError(res, err, '/api/admin/users/:uid/suspend');
+    }
+  }
+);
+
+app.post(
+  '/api/admin/users/:uid/restore',
+  requireFirebaseAuth,
+  requireAdminAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const targetUid = String(req.params.uid || '').trim();
+      const { reason } = (req.body || {}) as { reason?: string };
+      const user = await saasStore.adminSetUserSuspension(toSaasAuth(req), targetUid, false, reason);
+      res.json({ user });
+    } catch (err) {
+      handleRouteError(res, err, '/api/admin/users/:uid/restore');
+    }
+  }
+);
+
+app.post(
+  '/api/admin/subscriptions/:uid',
+  requireFirebaseAuth,
+  requireAdminAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const targetUid = String(req.params.uid || '').trim();
+      const body = (req.body || {}) as {
+        planId?: SaasPlanId;
+        status?: 'active' | 'past_due' | 'canceled' | 'expired';
+        resetMonthlyUsage?: boolean;
+        resetUsage?: boolean;
+        resetAiCost?: boolean;
+        resetAiBudget?: boolean;
+        reason?: string;
+      };
+      if (!body.planId || !PLAN_ORDER.includes(body.planId)) {
+        res.status(400).json({ error: 'Valid target planId is required.', retryable: false });
+        return;
+      }
+      const user = await saasStore.adminManageUserSubscription(toSaasAuth(req), targetUid, {
+        planId: body.planId,
+        status: body.status,
+        resetUsage: Boolean(body.resetUsage ?? body.resetMonthlyUsage),
+        resetAiBudget: Boolean(body.resetAiBudget ?? body.resetAiCost),
+      });
+      res.json({ user });
+    } catch (err) {
+      handleRouteError(res, err, '/api/admin/subscriptions/:uid');
+    }
+  }
+);
+
+app.post(
+  '/api/admin/alerts/:alertId/ack',
+  requireFirebaseAuth,
+  requireAdminAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const alertId = String(req.params.alertId || '').trim();
+      await saasStore.adminAcknowledgeAlert(toSaasAuth(req), alertId);
+      res.json({ ok: true });
+    } catch (err) {
+      handleRouteError(res, err, '/api/admin/alerts/:alertId/ack');
+    }
+  }
+);
 
 // ============================================================================
 // POST /api/files/parse — Private In-Memory Document Upload & Extraction
@@ -563,6 +988,7 @@ app.post(
     });
   },
   async (req: AuthenticatedRequest, res: Response) => {
+    let consumedFileUsageId: string | null = null;
     try {
       const file = req.file;
       if (!file || !file.buffer || file.size === 0) {
@@ -589,6 +1015,19 @@ app.post(
         });
         return;
       }
+
+      // Pre-flight SaaS Verification: Auth, Suspension, Subscription, IST Daily / Free Monthly File Limit,
+      // Monthly Input & Output Tokens > 0, and Concurrent/Duplicate Bypass Prevention
+      const idempotencyHeader = req.headers['x-request-idempotency-key'];
+      const allowance = await saasStore.verifyAndConsumeFileAllowance(toSaasAuth(req), {
+        fileName: originalName,
+        fileType,
+        requestIdempotencyKey:
+          typeof idempotencyHeader === 'string' && idempotencyHeader.trim()
+            ? idempotencyHeader.trim().slice(0, 120)
+            : undefined,
+      });
+      consumedFileUsageId = allowance.usageId;
 
       const mimeType = (file.mimetype || 'application/octet-stream').slice(0, 120);
 
@@ -789,57 +1228,67 @@ app.post(
         const ai = getGeminiClient();
         const base64Pdf = file.buffer.toString('base64');
 
-        const response = await generateContentWithRetry(
-          ai,
+        const response = await executeGuardedGeminiCall(
+          req,
           {
-            model: resolvePrimaryGeminiModel(),
-            contents: {
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: 'application/pdf',
-                    data: base64Pdf,
-                  },
-                },
-                {
-                  text: 'Extract all readable text verbatim from this PDF document into extractedText. Additionally, if the PDF contains any tables, line items, records, invoices, or structured lists, extract them cleanly into columns and rows (2D string array aligned with columns). If no clear table exists, extract key structured fields or return empty columns/rows.',
-                },
-              ],
-            },
-            config: {
-              systemInstruction:
-                'You are DataClean AI, a high-accuracy PDF document parser. Faithfully extract readable text and tabular data from PDFs without hallucinating content. Return strictly valid JSON conforming to the schema.',
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  extractedText: {
-                    type: Type.STRING,
-                    description: 'Complete readable text extracted from the PDF.',
-                  },
-                  columns: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                    description: 'Column headers of any tables or structured records detected in the PDF.',
-                  },
-                  rows: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    description: '2D array of string values aligned with columns.',
-                  },
-                  summary: {
-                    type: Type.STRING,
-                    description: 'Concise 1-2 sentence summary of the extracted PDF contents.',
-                  },
-                },
-                required: ['extractedText', 'columns', 'rows', 'summary'],
-              },
-            },
+            action: 'pdf_parse',
+            fileName: originalName,
+            estimatedInputChars: Math.min(40000, Math.max(2000, file.size)),
+            estimatedOutputTokens: 2000,
           },
-          { maxRetries: getServerRetryBudget(req), routeLabel: '/api/files/parse:pdf' }
+          (model) =>
+            generateContentWithRetry(
+              ai,
+              {
+                model,
+                contents: {
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: 'application/pdf',
+                        data: base64Pdf,
+                      },
+                    },
+                    {
+                      text: 'Extract all readable text verbatim from this PDF document into extractedText. Additionally, if the PDF contains any tables, line items, records, invoices, or structured lists, extract them cleanly into columns and rows (2D string array aligned with columns). If no clear table exists, extract key structured fields or return empty columns/rows.',
+                    },
+                  ],
+                },
+                config: {
+                  systemInstruction:
+                    'You are DataClean AI, a high-accuracy PDF document parser. Faithfully extract readable text and tabular data from PDFs without hallucinating content. Return strictly valid JSON conforming to the schema.',
+                  responseMimeType: 'application/json',
+                  responseSchema: {
+                    type: Type.OBJECT,
+                    properties: {
+                      extractedText: {
+                        type: Type.STRING,
+                        description: 'Complete readable text extracted from the PDF.',
+                      },
+                      columns: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                        description: 'Column headers of any tables or structured records detected in the PDF.',
+                      },
+                      rows: {
+                        type: Type.ARRAY,
+                        items: {
+                          type: Type.ARRAY,
+                          items: { type: Type.STRING },
+                        },
+                        description: '2D array of string values aligned with columns.',
+                      },
+                      summary: {
+                        type: Type.STRING,
+                        description: 'Concise 1-2 sentence summary of the extracted PDF contents.',
+                      },
+                    },
+                    required: ['extractedText', 'columns', 'rows', 'summary'],
+                  },
+                },
+              },
+              { maxRetries: getServerRetryBudget(req), routeLabel: '/api/files/parse:pdf' }
+            )
         );
 
         const parsed = parseJsonSafely<{
@@ -1012,31 +1461,44 @@ app.post(
           } else if (innerType === 'pdf' && innerBuf.length <= 6 * 1024 * 1024) {
             try {
               const ai = getGeminiClient();
-              const pdfResp = await generateContentWithRetry(
-                ai,
+              const pdfResp = await executeGuardedGeminiCall(
+                req,
                 {
-                  model: resolvePrimaryGeminiModel(),
-                  contents: {
-                    parts: [
-                      {
-                        inlineData: {
-                          mimeType: 'application/pdf',
-                          data: innerBuf.toString('base64'),
-                        },
-                      },
-                      {
-                        text: 'Extract all readable text and tables cleanly from this PDF. If there is a table, format rows clearly as CSV lines.',
-                      },
-                    ],
-                  },
+                  action: 'zip_pdf_parse',
+                  fileName: innerBaseName,
+                  estimatedInputChars: Math.min(30000, Math.max(2000, innerBuf.length)),
+                  estimatedOutputTokens: 1500,
                 },
-                { maxRetries: getServerRetryBudget(req), routeLabel: '/api/files/parse:zip-pdf' }
+                (model) =>
+                  generateContentWithRetry(
+                    ai,
+                    {
+                      model,
+                      contents: {
+                        parts: [
+                          {
+                            inlineData: {
+                              mimeType: 'application/pdf',
+                              data: innerBuf.toString('base64'),
+                            },
+                          },
+                          {
+                            text: 'Extract all readable text and tables cleanly from this PDF. If there is a table, format rows clearly as CSV lines.',
+                          },
+                        ],
+                      },
+                    },
+                    { maxRetries: getServerRetryBudget(req), routeLabel: '/api/files/parse:zip-pdf' }
+                  )
               );
               const pdfText = (pdfResp.text || '').trim();
               if (pdfText) {
                 textSections.push(`=== File: ${innerBaseName} ===\n${pdfText}`);
               }
             } catch (pdfErr) {
+              if (pdfErr instanceof SaasEnforcementError) {
+                throw pdfErr;
+              }
               console.warn(`Skipped PDF "${innerBaseName}" inside ZIP:`, pdfErr);
             }
           }
@@ -1067,7 +1529,12 @@ app.post(
 
       res.status(400).json({ error: 'Unsupported file format.' });
     } catch (err) {
-      sendClassifiedAiError(res, err, '/api/files/parse');
+      handleRouteError(res, err, '/api/files/parse');
+    } finally {
+      if (consumedFileUsageId) {
+        const finalStatus = res.statusCode >= 200 && res.statusCode < 300 ? 'completed' : 'failed';
+        await saasStore.markFileUsageStatus(consumedFileUsageId, finalStatus).catch(() => {});
+      }
     }
   }
 );
@@ -1106,19 +1573,28 @@ app.post('/api/ai/clean', requireFirebaseAuth, rateLimitByUid, async (req: Authe
     }
 
     const ai = getGeminiClient();
-    const response = await generateContentWithRetry(
-      ai,
+    const cleanPrompt = [
+      'Clean and normalize the following raw dataset according to the rules.',
+      '',
+      'Cleaning Rules:',
+      ...activeRules.map((r, i) => `${i + 1}. ${r}`),
+      '',
+      'Raw Dataset:',
+      rawData.slice(0, 35000),
+    ].join('\n');
+    const response = await executeGuardedGeminiCall(
+      req,
       {
-        model: resolvePrimaryGeminiModel(),
-        contents: [
-          'Clean and normalize the following raw dataset according to the rules.',
-          '',
-          'Cleaning Rules:',
-          ...activeRules.map((r, i) => `${i + 1}. ${r}`),
-          '',
-          'Raw Dataset:',
-          rawData.slice(0, 35000),
-        ].join('\n'),
+        action: 'ai_clean',
+        estimatedInputChars: cleanPrompt.length + 800,
+        estimatedOutputTokens: 2000,
+      },
+      (model) =>
+        generateContentWithRetry(
+          ai,
+          {
+            model,
+            contents: cleanPrompt,
         config: {
           systemInstruction: [
             'You are DataClean AI, a multilingual enterprise data quality engineer fluent in English, Hindi (हिन्दी), Bengali (বাংলা), Hinglish (e.g., "City alag, pin code alag"), and Benglish.',
@@ -1186,6 +1662,7 @@ app.post('/api/ai/clean', requireFirebaseAuth, rateLimitByUid, async (req: Authe
         },
       },
       { maxRetries: getServerRetryBudget(req), routeLabel: '/api/ai/clean' }
+        )
     );
 
     const parsed = parseJsonSafely<{
@@ -1242,7 +1719,7 @@ app.post('/api/ai/clean', requireFirebaseAuth, rateLimitByUid, async (req: Authe
       stats: parsed.stats,
     });
   } catch (err) {
-    sendClassifiedAiError(res, err, '/api/ai/clean');
+    handleRouteError(res, err, '/api/ai/clean');
   }
 });
 
@@ -1299,41 +1776,50 @@ app.post('/api/ai/extract', requireFirebaseAuth, rateLimitByUid, async (req: Aut
     parts.push({ text: promptText });
 
     const ai = getGeminiClient();
-    const response = await generateContentWithRetry(
-      ai,
+    const response = await executeGuardedGeminiCall(
+      req,
       {
-        model: resolvePrimaryGeminiModel(),
-        contents: { parts },
-        config: {
-          systemInstruction:
-            'You are DataClean AI, a high-precision structured data entry engine. Extract clean, normalized tabular rows from invoices, receipts, emails, business cards, notes, or images. Never invent values not grounded in the input; use empty string "" when a field is absent. Return strictly valid JSON.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              columns: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              rows: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
+        action: 'ai_extract',
+        estimatedInputChars: promptText.length + (hasImage ? 4000 : 0) + 500,
+        estimatedOutputTokens: 1800,
+      },
+      (model) =>
+        generateContentWithRetry(
+          ai,
+          {
+            model,
+            contents: { parts },
+            config: {
+              systemInstruction:
+                'You are DataClean AI, a high-precision structured data entry engine. Extract clean, normalized tabular rows from invoices, receipts, emails, business cards, notes, or images. Never invent values not grounded in the input; use empty string "" when a field is absent. Return strictly valid JSON.',
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  columns: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  rows: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                  },
+                  summary: {
+                    type: Type.STRING,
+                  },
+                  extractedCount: {
+                    type: Type.INTEGER,
+                  },
                 },
-              },
-              summary: {
-                type: Type.STRING,
-              },
-              extractedCount: {
-                type: Type.INTEGER,
+                required: ['columns', 'rows', 'summary', 'extractedCount'],
               },
             },
-            required: ['columns', 'rows', 'summary', 'extractedCount'],
           },
-        },
-      },
-      { maxRetries: getServerRetryBudget(req), routeLabel: '/api/ai/extract' }
+          { maxRetries: getServerRetryBudget(req), routeLabel: '/api/ai/extract' }
+        )
     );
 
     const parsed = parseJsonSafely<{
@@ -1365,7 +1851,7 @@ app.post('/api/ai/extract', requireFirebaseAuth, rateLimitByUid, async (req: Aut
       extractedCount: objectRows.length,
     });
   } catch (err) {
-    sendClassifiedAiError(res, err, '/api/ai/extract');
+    handleRouteError(res, err, '/api/ai/extract');
   }
 });
 
@@ -1387,47 +1873,57 @@ app.post('/api/ai/transform', requireFirebaseAuth, rateLimitByUid, async (req: A
 
     const compactRows = rows.slice(0, 120).map((r) => columns.map((c) => r[c] ?? ''));
     const ai = getGeminiClient();
+    const transformPrompt = [
+      `Transformation instruction: ${prompt.trim().slice(0, 500)}`,
+      '',
+      `Current columns: ${JSON.stringify(columns)}`,
+      `Current rows (2D array aligned with columns): ${JSON.stringify(compactRows)}`,
+    ].join('\n');
 
-    const response = await generateContentWithRetry(
-      ai,
+    const response = await executeGuardedGeminiCall(
+      req,
       {
-        model: resolvePrimaryGeminiModel(),
-        contents: [
-          `Transformation instruction: ${prompt.trim().slice(0, 500)}`,
-          '',
-          `Current columns: ${JSON.stringify(columns)}`,
-          `Current rows (2D array aligned with columns): ${JSON.stringify(compactRows)}`,
-        ].join('\n'),
-        config: {
-          systemInstruction:
-            'You are DataClean AI, an enterprise spreadsheet transformation assistant. Apply the requested transformation accurately across all rows (adding, splitting, reformatting, categorizing, or filtering columns as requested). Return strictly valid JSON.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              columns: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              rows: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
+        action: 'ai_transform',
+        estimatedInputChars: transformPrompt.length + 500,
+        estimatedOutputTokens: 1800,
+      },
+      (model) =>
+        generateContentWithRetry(
+          ai,
+          {
+            model,
+            contents: transformPrompt,
+            config: {
+              systemInstruction:
+                'You are DataClean AI, an enterprise spreadsheet transformation assistant. Apply the requested transformation accurately across all rows (adding, splitting, reformatting, categorizing, or filtering columns as requested). Return strictly valid JSON.',
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  columns: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  rows: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                  },
+                  summary: {
+                    type: Type.STRING,
+                  },
+                  modifiedCells: {
+                    type: Type.INTEGER,
+                  },
                 },
-              },
-              summary: {
-                type: Type.STRING,
-              },
-              modifiedCells: {
-                type: Type.INTEGER,
+                required: ['columns', 'rows', 'summary', 'modifiedCells'],
               },
             },
-            required: ['columns', 'rows', 'summary', 'modifiedCells'],
           },
-        },
-      },
-      { maxRetries: getServerRetryBudget(req), routeLabel: '/api/ai/transform' }
+          { maxRetries: getServerRetryBudget(req), routeLabel: '/api/ai/transform' }
+        )
     );
 
     const parsed = parseJsonSafely<{
@@ -1459,7 +1955,7 @@ app.post('/api/ai/transform', requireFirebaseAuth, rateLimitByUid, async (req: A
       modifiedCells: parsed.modifiedCells || 0,
     });
   } catch (err) {
-    sendClassifiedAiError(res, err, '/api/ai/transform');
+    handleRouteError(res, err, '/api/ai/transform');
   }
 });
 
@@ -1544,19 +2040,29 @@ app.post(
           ].join('\n');
 
       const ai = getGeminiClient();
-      const response = await generateContentWithRetry(
-        ai,
+      const customPrompt = [
+        `User Language Preference for Explanations: ${langRule}`,
+        '',
+        'User Custom Instructions ("Tell AI What Changes You Want"):',
+        cleanInstructions,
+        '',
+        sourceBlock,
+      ].join('\n');
+      const response = await executeGuardedGeminiCall(
+        req,
         {
-          model: resolvePrimaryGeminiModel(),
-        contents: [
-          `User Language Preference for Explanations: ${langRule}`,
-          '',
-          'User Custom Instructions ("Tell AI What Changes You Want"):',
-          cleanInstructions,
-          '',
-          sourceBlock,
-        ].join('\n'),
-        config: {
+          action: 'ai_custom_instructions',
+          fileName: typeof fileName === 'string' ? fileName : undefined,
+          estimatedInputChars: customPrompt.length + 1200,
+          estimatedOutputTokens: 2400,
+        },
+        (model) =>
+          generateContentWithRetry(
+            ai,
+            {
+              model,
+              contents: customPrompt,
+              config: {
           systemInstruction: [
             'You are DataClean AI, a precision multilingual data cleaning and transformation engine.',
             'You fluently understand instructions written in English, Hindi (हिन्दी), Bengali (বাংলা), Hinglish, and Benglish.',
@@ -1668,7 +2174,8 @@ app.post(
             ],
           },
         },
-      }, { maxRetries: getServerRetryBudget(req), routeLabel: '/api/ai/analyze-custom-instructions' });
+      }, { maxRetries: getServerRetryBudget(req), routeLabel: '/api/ai/analyze-custom-instructions' })
+      );
 
       const parsed = parseJsonSafely<{
         understoodInstructions: string[];
@@ -1782,7 +2289,7 @@ app.post(
         originalRows: originalRowsSample,
       });
     } catch (err) {
-      sendClassifiedAiError(res, err, '/api/ai/analyze-custom-instructions');
+      handleRouteError(res, err, '/api/ai/analyze-custom-instructions');
     }
   }
 );
@@ -1930,20 +2437,30 @@ app.post(
       });
 
       const ai = getGeminiClient();
-      const cleanResp = await generateContentWithRetry(
-        ai,
+      const chatCleanPrompt = [
+        `Language Requirement: ${langInstruction}`,
+        `Active Project: ${activeDataset.projectName || 'Current Project'}`,
+        `User Natural-Language Data Cleaning Command: ${userText}`,
+        '',
+        `Current Columns (${srcCols.length}): ${JSON.stringify(srcCols)}`,
+        `Current Rows (${srcRows.length}):`,
+        JSON.stringify(srcRows.slice(0, 200)),
+      ].join('\n');
+      const cleanResp = await executeGuardedGeminiCall(
+        req,
         {
-          model: resolvePrimaryGeminiModel(),
-        contents: [
-          `Language Requirement: ${langInstruction}`,
-          `Active Project: ${activeDataset.projectName || 'Current Project'}`,
-          `User Natural-Language Data Cleaning Command: ${userText}`,
-          '',
-          `Current Columns (${srcCols.length}): ${JSON.stringify(srcCols)}`,
-          `Current Rows (${srcRows.length}):`,
-          JSON.stringify(srcRows.slice(0, 200)),
-        ].join('\n'),
-        config: {
+          action: 'ai_chat_clean',
+          fileName: activeDataset.projectName,
+          estimatedInputChars: chatCleanPrompt.length + 800,
+          estimatedOutputTokens: 2000,
+        },
+        (model) =>
+          generateContentWithRetry(
+            ai,
+            {
+              model,
+              contents: chatCleanPrompt,
+              config: {
           systemInstruction: [
             'You are DataClean AI\'s action-capable data cleaning engine inside the Smart Assistant.',
             'Execute the user\'s exact natural-language data-cleaning command on the provided dataset (columns + rows).',
@@ -1995,7 +2512,8 @@ app.post(
             required: ['reply', 'summary', 'columns', 'rows', 'duplicatesRemoved', 'cellsModified', 'changes'],
           },
         },
-      }, { maxRetries: getServerRetryBudget(req), routeLabel: '/api/support/chat:clean' });
+      }, { maxRetries: getServerRetryBudget(req), routeLabel: '/api/support/chat:clean' })
+      );
 
       const cleanParsed = parseJsonSafely<{
         reply: string;
@@ -2087,12 +2605,20 @@ app.post(
     }
 
     const ai = getGeminiClient();
-    const response = await generateContentWithRetry(
-      ai,
+    const response = await executeGuardedGeminiCall(
+      req,
       {
-        model: resolvePrimaryGeminiModel(),
-      contents: { parts: promptParts },
-      config: {
+        action: 'ai_support_chat',
+        estimatedInputChars: userText.length + recentHistoryText.length + (hasScreenshot ? 3500 : 0) + 1200,
+        estimatedOutputTokens: 1200,
+      },
+      (model) =>
+        generateContentWithRetry(
+          ai,
+          {
+            model,
+            contents: { parts: promptParts },
+            config: {
         systemInstruction: [
           'You are the DataClean AI Smart Help & Support Assistant.',
           'You know every feature of DataClean AI:',
@@ -2218,7 +2744,8 @@ app.post(
           ],
         },
       },
-    }, { maxRetries: getServerRetryBudget(req), routeLabel: '/api/support/chat:support' });
+    }, { maxRetries: getServerRetryBudget(req), routeLabel: '/api/support/chat:support' })
+    );
 
     const parsed = parseJsonSafely<{
       reply: string;
@@ -2348,7 +2875,7 @@ app.post(
       cleaningProposal: null,
     });
   } catch (err) {
-    sendClassifiedAiError(res, err, '/api/support/chat');
+    handleRouteError(res, err, '/api/support/chat');
   }
 });
 

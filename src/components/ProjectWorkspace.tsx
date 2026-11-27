@@ -79,7 +79,6 @@ import {
   type ProcessingProgressState,
 } from '../utils/processingRunner';
 import { ApiRequestError, isRetryableApiError } from '../utils/apiError';
-import { SAMPLE_CLEAN_DATASETS, SAMPLE_EXTRACT_INPUTS } from '../data/samples';
 import { FileUploadPanel } from './FileUploadPanel';
 import { ExportPreviewModal } from './ExportPreviewModal';
 import { DuplicateReviewModal, MissingDataFixerModal } from './DataQualityModals';
@@ -2382,49 +2381,10 @@ export function ProjectWorkspace({
               </button>
             </div>
 
-            {/* Quick Sample Loaders & File Upload */}
+            {/* Quick File & Image Upload */}
             <div className="flex flex-wrap items-center gap-2">
               {activeTab === 'clean' ? (
                 <>
-                  {SAMPLE_CLEAN_DATASETS.map((sample) => (
-                    <button
-                      key={sample.id}
-                      type="button"
-                      onClick={() => {
-                        setRawInput(sample.data);
-                        const parsed = parseTabularTextPreview(sample.data);
-                        if (parsed.columns.length > 0 && parsed.rows.length > 0) {
-                          if (rows.length > 0) {
-                            pushUndoSnapshot(`Load sample: ${sample.label}`);
-                          }
-                          setColumns(parsed.columns);
-                          setRows(parsed.rows);
-                          setRawRowCount(parsed.rows.length);
-                          setOriginalBaseline({
-                            columns: [...parsed.columns],
-                            rows: parsed.rows.map((r) => ({ ...r })),
-                          });
-                          setQualityFilter('all');
-                          setHasUnsavedChanges(true);
-                          const report = analyzeDatasetQuality(parsed.columns, parsed.rows, {
-                            treatNaAsMissing: false,
-                          });
-                          setStatusMessage({
-                            type: 'success',
-                            text: `Loaded sample "${sample.label}" (${parsed.rows.length} rows) — detected ${report.duplicateRowIndices.length} duplicate row(s) and ${report.missingCellsCount} missing cell(s). Inspect below or click "Preview Cleaned Data".`,
-                          });
-                        } else {
-                          setStatusMessage({
-                            type: 'success',
-                            text: `Loaded sample: ${sample.label}. Type any custom changes and click "Preview Cleaned Data".`,
-                          });
-                        }
-                      }}
-                      className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                    >
-                      Load {sample.label}
-                    </button>
-                  ))}
                   <input
                     ref={csvInputRef}
                     type="file"
@@ -2443,24 +2403,6 @@ export function ProjectWorkspace({
                 </>
               ) : (
                 <>
-                  {SAMPLE_EXTRACT_INPUTS.map((sample) => (
-                    <button
-                      key={sample.id}
-                      type="button"
-                      onClick={() => {
-                        setRawInput(sample.text);
-                        setTargetColumnsText(sample.columns.join(', '));
-                        setUploadedImage(null);
-                        setStatusMessage({
-                          type: 'success',
-                          text: `Loaded sample: ${sample.label}. Click "Extract Structured Data".`,
-                        });
-                      }}
-                      className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                    >
-                      Load {sample.label}
-                    </button>
-                  ))}
                   <input
                     ref={imageInputRef}
                     type="file"

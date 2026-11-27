@@ -38,7 +38,7 @@
         "plan": {
           "type": "string",
           "description": "Subscription plan tier.",
-          "enum": ["free", "pro", "enterprise"]
+          "enum": ["free", "small", "medium", "long", "very_long", "pro", "enterprise"]
         },
         "credits": {
           "type": "integer",

@@ -139,6 +139,21 @@ export function categorizeHttpError(
         attempts,
       });
 
+    case 402:
+      return new CategorizedApiError({
+        status: 402,
+        category: ApiErrorCategory.AUTHORIZATION,
+        code: payload?.code || 'PAYMENT_REQUIRED',
+        title: 'Plan Limit or Subscription Required',
+        userMessage:
+          serverMessage ||
+          'Your plan usage limit has been reached or an active subscription is required to continue.',
+        actionHint: 'Review your usage limits or upgrade your subscription plan.',
+        retryable: false,
+        endpoint,
+        attempts,
+      });
+
     case 403:
       return new CategorizedApiError({
         status: 403,
@@ -593,7 +608,9 @@ export class ApiClient {
         lastError = categorizedError;
 
         // Auto-retry transient 503 UNAVAILABLE and 504 GATEWAY_TIMEOUT up to maxRetries (3)
-        const shouldAutoRetry = response.status === 503 || response.status === 504;
+        // Never retry non-retryable 503s (such as AI processing paused or payment provider unconfigured)
+        const shouldAutoRetry =
+          (response.status === 503 || response.status === 504) && categorizedError.retryable;
         if (shouldAutoRetry && attempt < maxRetries) {
           const delayMs = computeClientRetryDelayMs(attempt + 1, categorizedError.retryAfterSeconds);
           const delaySec = Math.max(1, Math.round(delayMs / 1000));
@@ -637,6 +654,20 @@ export class ApiClient {
       ...options,
       url,
       method: 'POST',
+      body,
+      dedupeKey: options.dedupeKey ?? url,
+    });
+  }
+
+  public patch<T>(
+    url: string,
+    body?: unknown,
+    options: Omit<ApiRequestConfig, 'url' | 'method' | 'body'> = {}
+  ): Promise<T> {
+    return this.request<T>({
+      ...options,
+      url,
+      method: 'PATCH',
       body,
       dedupeKey: options.dedupeKey ?? url,
     });

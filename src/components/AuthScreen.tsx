@@ -26,6 +26,8 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import { PricingView } from './PricingView';
+import type { SaasPlanId } from '../shared/saasPlans';
 import {
   loginWithEmailPassword,
   loginWithGoogle,
@@ -158,8 +160,13 @@ export function AuthScreen({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [requiresConsoleHint, setRequiresConsoleHint] = useState(false);
 
-  // Interactive Showcase toggle
+  // Interactive Showcase toggle & Public Pricing Page toggle
   const [previewTab, setPreviewTab] = useState<'after' | 'before'>('after');
+  const [showPublicPricing, setShowPublicPricing] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('view') === 'pricing';
+  });
 
   const submitLockRef = useRef(false);
 
@@ -188,6 +195,7 @@ export function AuthScreen({
   }, [verifyCooldown]);
 
   const switchMode = (next: AuthMode) => {
+    setShowPublicPricing(false);
     setMode(next);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -461,9 +469,20 @@ export function AuthScreen({
               <>
                 <button
                   type="button"
+                  onClick={() => setShowPublicPricing((prev) => !prev)}
+                  className={`min-h-[38px] px-3.5 py-1.5 text-xs sm:text-sm font-semibold rounded-xl transition-all cursor-pointer ${
+                    showPublicPricing
+                      ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/45'
+                      : 'text-slate-300 hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  Pricing
+                </button>
+                <button
+                  type="button"
                   onClick={() => switchMode('login')}
                   className={`min-h-[38px] px-3.5 py-1.5 text-xs sm:text-sm font-semibold rounded-xl transition-all cursor-pointer ${
-                    mode === 'login'
+                    !showPublicPricing && mode === 'login'
                       ? 'bg-white/12 text-white border border-cyan-400/35'
                       : 'text-slate-300 hover:text-white hover:bg-white/5'
                   }`}
@@ -483,8 +502,34 @@ export function AuthScreen({
         </div>
       </header>
 
-      {/* Main Split Auth & Interactive Preview Stage */}
+      {/* Main Stage: Public Pricing Page OR Split Auth & Interactive Preview */}
       <main className="relative z-10 flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 lg:py-14 flex items-center">
+        {showPublicPricing && !unverifiedUser ? (
+          <div className="w-full space-y-6">
+            <div className="flex items-center justify-between gap-4">
+              <button
+                type="button"
+                onClick={() => setShowPublicPricing(false)}
+                className="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-cyan-300 hover:text-cyan-200 transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Back to Sign In / Create Account</span>
+              </button>
+            </div>
+            <PricingView
+              variant="public"
+              onSelectPlanUnauthenticated={(planId) => {
+                setShowPublicPricing(false);
+                setMode('signup');
+                setSuccessMsg(
+                  planId === 'free'
+                    ? 'Create your free account to get started with 3 files/month and 10,000 input tokens.'
+                    : `Create your account or log in to subscribe to the ${planId.replace('_', ' ').toUpperCase()} plan.`
+                );
+              }}
+            />
+          </div>
+        ) : (
         <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
           {/* LEFT COLUMN: Futuristic Glassmorphism Auth Card */}
           <div className="lg:col-span-5 w-full max-w-lg mx-auto lg:max-w-none">
@@ -1349,6 +1394,7 @@ export function AuthScreen({
             </div>
           </div>
         </div>
+        )}
       </main>
     </div>
   );

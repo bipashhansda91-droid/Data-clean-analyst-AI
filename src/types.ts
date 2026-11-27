@@ -1,7 +1,7 @@
 import type { Timestamp } from 'firebase/firestore';
 
 export type UserRole = 'user' | 'admin';
-export type PlanTier = 'free' | 'pro' | 'enterprise';
+export type PlanTier = 'free' | 'small' | 'medium' | 'long' | 'very_long' | 'pro' | 'enterprise';
 export type ProjectMode = 'clean' | 'extract';
 export type ProjectStatus = 'active' | 'completed' | 'archived';
 export type AuditAction =

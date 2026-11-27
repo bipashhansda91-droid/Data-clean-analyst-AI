@@ -63,6 +63,13 @@ import { PricingView } from './components/PricingView';
 import { AdminDashboard } from './components/AdminDashboard';
 import { SupportChatbot } from './components/SupportChatbot';
 import { SandboxTestModeView } from './components/SandboxTestModeView';
+import { UserUsagePanel } from './components/UserUsagePanel';
+import { fetchUserBillingSnapshot } from './services/saasService';
+import {
+  DEFAULT_ADMIN_PLANS,
+  normalizePlanId,
+  type UserBillingSnapshot,
+} from './shared/saasPlans';
 import type { SupportActiveDataset } from './services/supportService';
 import { ApiErrorCategory, onApiError } from './api/client';
 import dashboardHeroImg from './assets/images/dashboard_ai_hero_1795284657618.jpg';
@@ -134,6 +141,8 @@ export default function App() {
   const [projects, setProjects] = useState<DataProject[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [earnedReferrals, setEarnedReferrals] = useState<ReferralRecord[]>([]);
+  const [billing, setBilling] = useState<UserBillingSnapshot | null>(null);
+  const [loadingBilling, setLoadingBilling] = useState(false);
 
   const [activeView, setActiveView] = useState<AppView>('dashboard');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
@@ -162,6 +171,20 @@ export default function App() {
 
   const workspaceBridgeRef = useRef<ProjectWorkspaceBridge | null>(null);
   const reopenLockRef = useRef(false);
+  const checkoutHandledRef = useRef(false);
+
+  const refreshBillingSnapshot = useCallback(async () => {
+    if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+    setLoadingBilling(true);
+    try {
+      const snapshot = await fetchUserBillingSnapshot();
+      setBilling(snapshot);
+    } catch {
+      // Keep previous snapshot silently; errors surface via centralized interceptor if auth failed
+    } finally {
+      setLoadingBilling(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (toast?.type === 'error' && toast.text) {
@@ -207,6 +230,7 @@ export default function App() {
       const adminFlag = await checkIsAdminUser(user.uid, user.email);
       setIsAdmin(adminFlag);
       setProfileReady(true);
+      void refreshBillingSnapshot();
 
       // If a referral code was provided during signup or via URL, attempt secure redemption once
       const codeToRedeem = pendingReferralRef.current;
@@ -258,6 +282,7 @@ export default function App() {
         setProjects([]);
         setProjectsLoaded(false);
         setEarnedReferrals([]);
+        setBilling(null);
         setSelectedProjectId(null);
         setActiveView('dashboard');
         pendingDisplayNameRef.current = '';
@@ -278,6 +303,7 @@ export default function App() {
         setProjects([]);
         setProjectsLoaded(false);
         setEarnedReferrals([]);
+        setBilling(null);
         setAuthReady(true);
         return;
       }
@@ -287,6 +313,45 @@ export default function App() {
 
     return () => unsubscribe();
   }, [initializeVerifiedUser]);
+
+  // Refresh billing telemetry when navigating back to dashboard or pricing
+  useEffect(() => {
+    if (!authReady || !profileReady || !firebaseUser?.emailVerified) return;
+    if (activeView === 'dashboard' || activeView === 'pricing') {
+      void refreshBillingSnapshot();
+    }
+  }, [authReady, profileReady, firebaseUser, activeView, refreshBillingSnapshot]);
+
+  // Handle Stripe checkout redirect status safely (NEVER activates plan from query param — only refreshes server state)
+  useEffect(() => {
+    if (!authReady || !profileReady || !firebaseUser?.emailVerified) return;
+    if (checkoutHandledRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const checkoutState = params.get('checkout');
+    if (checkoutState !== 'success' && checkoutState !== 'canceled') return;
+
+    checkoutHandledRef.current = true;
+    params.delete('checkout');
+    params.delete('plan');
+    const nextSearch = params.toString();
+    const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, document.title, cleanUrl);
+
+    setActiveView('pricing');
+    void refreshBillingSnapshot();
+
+    if (checkoutState === 'success') {
+      setToast({
+        type: 'success',
+        text: 'Checkout completed. Your subscription status is being verified securely via our payment webhook.',
+      });
+    } else {
+      setToast({
+        type: 'error',
+        text: 'Checkout canceled — your current subscription plan was not changed.',
+      });
+    }
+  }, [authReady, profileReady, firebaseUser, refreshBillingSnapshot]);
 
   // Attach real-time Cloud Firestore listeners strictly after profile initialization completes
   useEffect(() => {
@@ -461,6 +526,7 @@ export default function App() {
     setSupportDrawerOpen(false);
     setRecentAppError('');
     setSupportInitialPrompt('');
+    setBilling(null);
     setActiveView('dashboard');
     pendingDisplayNameRef.current = '';
     pendingReferralRef.current = '';
@@ -658,7 +724,9 @@ export default function App() {
 
   const firstName = getFirstName(profile.displayName, profile.email);
   const initials = getInitials(profile.displayName, profile.email);
-  const planLabel = profile.plan.charAt(0).toUpperCase() + profile.plan.slice(1);
+  const effectivePlanId = billing?.planId ?? normalizePlanId(profile.plan);
+  const planLabel =
+    billing?.planName ?? DEFAULT_ADMIN_PLANS[effectivePlanId].name;
 
   interface SidebarItem {
     id: string;
@@ -908,14 +976,18 @@ export default function App() {
                 <Crown className="w-4 h-4 text-amber-300" />
               </span>
               <span className="text-[11px] font-mono tabular-nums text-indigo-100 font-semibold">
-                {profile.credits} credits
+                {billing
+                  ? billing.isPaidPlan
+                    ? `Daily Files: ${billing.dailyFilesUsed}/${billing.dailyFilesLimit ?? 2}`
+                    : `Monthly Files: ${billing.monthlyFilesUsed}/${billing.monthlyFilesLimit ?? 3}`
+                  : `${profile.credits} credits`}
               </span>
             </div>
             <p className="mt-2.5 text-sm font-bold text-white leading-tight">
-              {profile.plan === 'free' ? 'Upgrade to Pro' : `${planLabel} Plan`}
+              {effectivePlanId === 'free' ? 'Upgrade Plan' : `${planLabel} Plan`}
             </p>
             <p className="mt-0.5 text-[11px] text-indigo-100/90 inline-flex items-center gap-1">
-              <span>{profile.plan === 'free' ? 'Unlock more features' : 'Manage subscription'}</span>
+              <span>{effectivePlanId === 'free' ? 'Unlock higher token limits' : 'Manage subscription'}</span>
               <ArrowRight className="w-3 h-3" />
             </p>
           </button>
@@ -1337,6 +1409,14 @@ export default function App() {
                   </p>
                 </div>
               </div>
+
+              {/* Live SaaS Subscription, Token Limits, Daily File Counter & Usage History */}
+              <UserUsagePanel
+                billing={billing}
+                loading={loadingBilling}
+                onRefresh={() => void refreshBillingSnapshot()}
+                onManageSubscription={() => navigateTo('pricing')}
+              />
 
               {/* Project Overview Chart + Recent Activity */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
@@ -2052,10 +2132,12 @@ export default function App() {
           {activeView === 'pricing' && (
             <PricingView
               user={profile}
+              billing={billing}
+              onBillingUpdated={refreshBillingSnapshot}
               onGoToReferrals={() => navigateTo('referrals')}
               onContactSupport={(planName) => {
                 setSupportInitialPrompt(
-                  `I would like early access to the ${planName} plan for my account (${profile.email}). Please let me know how to upgrade.`
+                  `I would like assistance upgrading to the ${planName} plan for my account (${profile.email}).`
                 );
                 navigateTo('support');
               }}
@@ -2204,6 +2286,7 @@ export default function App() {
           onCreated={(projectId) => {
             setShowNewProjectModal(false);
             openProjectWorkspace(projectId);
+            void refreshBillingSnapshot();
             setToast({
               type: 'success',
               text: 'Project created. 1 project credit deducted atomically.',
