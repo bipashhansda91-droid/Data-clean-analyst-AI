@@ -64,6 +64,11 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { SupportChatbot } from './components/SupportChatbot';
 import { SandboxTestModeView } from './components/SandboxTestModeView';
 import { UserUsagePanel } from './components/UserUsagePanel';
+import {
+  PolicyFooter,
+  PolicyPagesView,
+  type PolicyPageType,
+} from './components/PolicyPagesView';
 import { fetchUserBillingSnapshot } from './services/saasService';
 import {
   DEFAULT_ADMIN_PLANS,
@@ -86,7 +91,10 @@ type AppView =
   | 'pricing'
   | 'support'
   | 'settings'
-  | 'admin';
+  | 'admin'
+  | 'privacy'
+  | 'terms'
+  | 'subscription-policy';
 
 function formatShortDate(ts: DataProject['updatedAt']): string {
   if (!ts || typeof ts.toDate !== 'function') return 'Just now';
@@ -144,7 +152,14 @@ export default function App() {
   const [billing, setBilling] = useState<UserBillingSnapshot | null>(null);
   const [loadingBilling, setLoadingBilling] = useState(false);
 
-  const [activeView, setActiveView] = useState<AppView>('dashboard');
+  const [activeView, setActiveView] = useState<AppView>(() => {
+    if (typeof window === 'undefined') return 'dashboard';
+    const v = new URLSearchParams(window.location.search).get('view');
+    if (v === 'privacy' || v === 'terms' || v === 'subscription-policy' || v === 'pricing') {
+      return v;
+    }
+    return 'dashboard';
+  });
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [lastProjectId, setLastProjectId] = useState<string | null>(null);
   const [showNewProjectModal, setShowNewProjectModal] = useState(false);
@@ -855,7 +870,13 @@ export default function App() {
                         ? 'Account Settings'
                         : activeView === 'admin'
                           ? 'Admin Console'
-                          : 'Dashboard';
+                          : activeView === 'privacy'
+                            ? 'Privacy Policy'
+                            : activeView === 'terms'
+                              ? 'Terms & Conditions'
+                              : activeView === 'subscription-policy'
+                                ? 'Subscription Policy'
+                                : 'Dashboard';
 
   const supportAppContext = {
     currentView: activeView,
@@ -2196,6 +2217,42 @@ export default function App() {
 
           {/* ==================== ADMIN CONSOLE VIEW ==================== */}
           {activeView === 'admin' && isAdmin && <AdminDashboard currentUser={profile} />}
+
+          {/* ==================== POLICY PAGES ==================== */}
+          {(activeView === 'privacy' ||
+            activeView === 'terms' ||
+            activeView === 'subscription-policy') && (
+            <PolicyPagesView
+              policy={activeView}
+              variant="dashboard"
+              onSwitchPolicy={(next) => {
+                navigateTo(next);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onBack={() => {
+                navigateTo('dashboard');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onOpenSupport={() => navigateTo('support', 'tickets')}
+              onOpenPricing={() => navigateTo('pricing')}
+            />
+          )}
+
+          {/* Global Workspace Policy Footer */}
+          <PolicyFooter
+            variant="light"
+            activePolicy={
+              activeView === 'privacy' ||
+              activeView === 'terms' ||
+              activeView === 'subscription-policy'
+                ? (activeView as PolicyPageType)
+                : null
+            }
+            onOpenPolicy={(policy) => {
+              navigateTo(policy);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
         </main>
       </div>
 

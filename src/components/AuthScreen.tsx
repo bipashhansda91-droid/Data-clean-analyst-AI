@@ -27,6 +27,11 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { PricingView } from './PricingView';
+import {
+  PolicyFooter,
+  PolicyPagesView,
+  type PolicyPageType,
+} from './PolicyPagesView';
 import type { SaasPlanId } from '../shared/saasPlans';
 import {
   loginWithEmailPassword,
@@ -160,13 +165,22 @@ export function AuthScreen({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [requiresConsoleHint, setRequiresConsoleHint] = useState(false);
 
-  // Interactive Showcase toggle & Public Pricing Page toggle
+  // Interactive Showcase toggle & Public Pages (Pricing / Policy Pages)
   const [previewTab, setPreviewTab] = useState<'after' | 'before'>('after');
-  const [showPublicPricing, setShowPublicPricing] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
+  const [publicView, setPublicView] = useState<'auth' | 'pricing' | PolicyPageType>(() => {
+    if (typeof window === 'undefined') return 'auth';
     const params = new URLSearchParams(window.location.search);
-    return params.get('view') === 'pricing';
+    const v = params.get('view');
+    if (v === 'pricing' || v === 'privacy' || v === 'terms' || v === 'subscription-policy') {
+      return v;
+    }
+    return 'auth';
   });
+  const showPublicPricing = publicView === 'pricing';
+  const activePolicy: PolicyPageType | null =
+    publicView === 'privacy' || publicView === 'terms' || publicView === 'subscription-policy'
+      ? publicView
+      : null;
 
   const submitLockRef = useRef(false);
 
@@ -195,7 +209,7 @@ export function AuthScreen({
   }, [verifyCooldown]);
 
   const switchMode = (next: AuthMode) => {
-    setShowPublicPricing(false);
+    setPublicView('auth');
     setMode(next);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -469,7 +483,7 @@ export function AuthScreen({
               <>
                 <button
                   type="button"
-                  onClick={() => setShowPublicPricing((prev) => !prev)}
+                  onClick={() => setPublicView((prev) => (prev === 'pricing' ? 'auth' : 'pricing'))}
                   className={`min-h-[38px] px-3.5 py-1.5 text-xs sm:text-sm font-semibold rounded-xl transition-all cursor-pointer ${
                     showPublicPricing
                       ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/45'
@@ -482,7 +496,7 @@ export function AuthScreen({
                   type="button"
                   onClick={() => switchMode('login')}
                   className={`min-h-[38px] px-3.5 py-1.5 text-xs sm:text-sm font-semibold rounded-xl transition-all cursor-pointer ${
-                    !showPublicPricing && mode === 'login'
+                    publicView === 'auth' && mode === 'login'
                       ? 'bg-white/12 text-white border border-cyan-400/35'
                       : 'text-slate-300 hover:text-white hover:bg-white/5'
                   }`}
@@ -502,14 +516,35 @@ export function AuthScreen({
         </div>
       </header>
 
-      {/* Main Stage: Public Pricing Page OR Split Auth & Interactive Preview */}
+      {/* Main Stage: Public Policy Page OR Public Pricing Page OR Split Auth & Interactive Preview */}
       <main className="relative z-10 flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 lg:py-14 flex items-center">
-        {showPublicPricing && !unverifiedUser ? (
+        {activePolicy ? (
+          <PolicyPagesView
+            policy={activePolicy}
+            variant="public"
+            onSwitchPolicy={(next) => {
+              setPublicView(next);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onBack={() => {
+              setPublicView('auth');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onOpenPricing={
+              !unverifiedUser
+                ? () => {
+                    setPublicView('pricing');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }
+                : undefined
+            }
+          />
+        ) : showPublicPricing && !unverifiedUser ? (
           <div className="w-full space-y-6">
             <div className="flex items-center justify-between gap-4">
               <button
                 type="button"
-                onClick={() => setShowPublicPricing(false)}
+                onClick={() => setPublicView('auth')}
                 className="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-cyan-300 hover:text-cyan-200 transition-colors cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4" />
@@ -519,7 +554,7 @@ export function AuthScreen({
             <PricingView
               variant="public"
               onSelectPlanUnauthenticated={(planId) => {
-                setShowPublicPricing(false);
+                setPublicView('auth');
                 setMode('signup');
                 setSuccessMsg(
                   planId === 'free'
@@ -1396,6 +1431,15 @@ export function AuthScreen({
         </div>
         )}
       </main>
+
+      <PolicyFooter
+        variant="dark"
+        activePolicy={activePolicy}
+        onOpenPolicy={(policy) => {
+          setPublicView(policy);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
     </div>
   );
 }
