@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import * as XLSX from 'xlsx';
+import { buildXlsxArrayBuffer } from '../utils/excelWorkbook';
 import { ApiClient, ApiErrorCategory, categorizeHttpError } from '../api/client';
 import { parseFileLocallyFallback, uploadAndParseFile } from './fileService';
 import { formatProjectCreationError } from '../components/NewProjectModal';
@@ -103,13 +103,16 @@ describe('Project Creation & HTTP 200 Non-JSON Resilience', () => {
       headers: { 'Content-Type': 'text/html' },
     };
 
-    const ws = XLSX.utils.json_to_sheet([
-      { Customer: 'Amit Verma', Email: 'amit@example.com', Amount: '1500' },
-      { Customer: 'Neha Das', Email: 'neha@example.com', Amount: '2400' },
+    const xlsxBytes = await buildXlsxArrayBuffer([
+      {
+        name: 'Orders',
+        columns: ['Customer', 'Email', 'Amount'],
+        rows: [
+          { Customer: 'Amit Verma', Email: 'amit@example.com', Amount: '1500' },
+          { Customer: 'Neha Das', Email: 'neha@example.com', Amount: '2400' },
+        ],
+      },
     ]);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Orders');
-    const xlsxBytes = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
     const xlsxFile = new File([xlsxBytes], 'orders.xlsx', {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
@@ -274,14 +277,18 @@ describe('Project Creation & HTTP 200 Non-JSON Resilience', () => {
     sheet1Rows.push({ ...sheet1Rows[2] });
     expect(sheet1Rows).toHaveLength(31);
 
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheet1Rows), 'Customers');
-    XLSX.utils.book_append_sheet(
-      wb,
-      XLSX.utils.json_to_sheet([{ Metric: 'Total Records', Value: 31 }]),
-      'Summary'
-    );
-    const xlsxBytes = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+    const xlsxBytes = await buildXlsxArrayBuffer([
+      {
+        name: 'Customers',
+        columns: ['Name', 'Email', 'Phone', 'City', 'PIN Code', 'Order Date'],
+        rows: sheet1Rows,
+      },
+      {
+        name: 'Summary',
+        columns: ['Metric', 'Value'],
+        rows: [{ Metric: 'Total Records', Value: 31 }],
+      },
+    ]);
     const excelFile = new File([xlsxBytes], 'customers-31-rows.xlsx', {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });

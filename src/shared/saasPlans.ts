@@ -40,7 +40,7 @@ export interface AdminPlanConfig extends PublicPlanConfig {
 
 export const PLAN_ORDER: SaasPlanId[] = ['free', 'small', 'medium', 'long', 'very_long'];
 
-export const DEFAULT_ADMIN_PLANS: Record<SaasPlanId, AdminPlanConfig> = {
+export const DEFAULT_PUBLIC_PLANS: Record<SaasPlanId, PublicPlanConfig> = {
   free: {
     id: 'free',
     name: 'Free',
@@ -53,8 +53,6 @@ export const DEFAULT_ADMIN_PLANS: Record<SaasPlanId, AdminPlanConfig> = {
     isPopular: false,
     allowPdfDocxExport: false,
     maxFileSizeMb: 10,
-    aiCostBudgetUsd: null,
-    aiProcessingPaused: false,
     features: [
       'Basic Data Cleaning',
       'Basic Data Analysis',
@@ -75,8 +73,6 @@ export const DEFAULT_ADMIN_PLANS: Record<SaasPlanId, AdminPlanConfig> = {
     isPopular: false,
     allowPdfDocxExport: false,
     maxFileSizeMb: 10,
-    aiCostBudgetUsd: 10,
-    aiProcessingPaused: false,
     features: [
       'Standard Data Cleaning',
       'Error Detection',
@@ -98,8 +94,6 @@ export const DEFAULT_ADMIN_PLANS: Record<SaasPlanId, AdminPlanConfig> = {
     isPopular: true,
     allowPdfDocxExport: true,
     maxFileSizeMb: 10,
-    aiCostBudgetUsd: 40,
-    aiProcessingPaused: false,
     features: [
       'Advanced Data Cleaning',
       'Missing Data Analysis',
@@ -121,8 +115,6 @@ export const DEFAULT_ADMIN_PLANS: Record<SaasPlanId, AdminPlanConfig> = {
     isPopular: false,
     allowPdfDocxExport: true,
     maxFileSizeMb: 10,
-    aiCostBudgetUsd: 100,
-    aiProcessingPaused: false,
     features: [
       'Large Dataset Processing',
       'Advanced Data Cleaning',
@@ -145,8 +137,6 @@ export const DEFAULT_ADMIN_PLANS: Record<SaasPlanId, AdminPlanConfig> = {
     isPopular: false,
     allowPdfDocxExport: true,
     maxFileSizeMb: 10,
-    aiCostBudgetUsd: 300,
-    aiProcessingPaused: false,
     features: [
       'Very Large Dataset Processing',
       'Advanced Batch Processing',
@@ -171,26 +161,6 @@ export function normalizePlanId(raw: string | undefined | null): SaasPlanId {
 
 export function isPaidPlan(planId: SaasPlanId): boolean {
   return planId !== 'free';
-}
-
-/**
- * Strips all private internal operating budget & cost fields before sending plans to public/user endpoints.
- */
-export function toPublicPlanConfig(plan: AdminPlanConfig): PublicPlanConfig {
-  return {
-    id: plan.id,
-    name: plan.name,
-    tagline: plan.tagline,
-    monthlyPriceUsd: plan.monthlyPriceUsd,
-    monthlyInputTokens: plan.monthlyInputTokens,
-    monthlyOutputTokens: plan.monthlyOutputTokens,
-    dailyFileLimit: plan.dailyFileLimit,
-    monthlyFileLimit: plan.monthlyFileLimit,
-    isPopular: plan.isPopular,
-    features: [...plan.features],
-    allowPdfDocxExport: plan.allowPdfDocxExport,
-    maxFileSizeMb: plan.maxFileSizeMb,
-  };
 }
 
 /**
@@ -229,29 +199,6 @@ export function getKolkataMonthKey(now: Date = new Date()): string {
   return getKolkataDateKey(now).slice(0, 7);
 }
 
-/**
- * Official Gemini API token pricing rates (USD per 1M tokens) for actual backend AI expense tracking.
- * Used exclusively on the backend and Admin Dashboard.
- */
-const MODEL_PRICING_PER_MILLION: Record<string, { input: number; output: number }> = {
-  'gemini-4-hydrogen': { input: 0.30, output: 2.50 },
-  'gemini-3.1-flash-lite': { input: 0.10, output: 0.40 },
-  'gemini-4-neon': { input: 1.25, output: 10.00 },
-  'gemini-4-carbon': { input: 2.50, output: 15.00 },
-  'gemini-4-argon': { input: 1.25, output: 10.00 },
-};
-
-export function calculateAiCostUsd(
-  model: string,
-  inputTokens: number,
-  outputTokens: number
-): number {
-  const safeIn = Math.max(0, Math.floor(inputTokens || 0));
-  const safeOut = Math.max(0, Math.floor(outputTokens || 0));
-  const rates = MODEL_PRICING_PER_MILLION[model] || MODEL_PRICING_PER_MILLION['gemini-4-hydrogen'];
-  const cost = (safeIn / 1_000_000) * rates.input + (safeOut / 1_000_000) * rates.output;
-  return Number(cost.toFixed(6));
-}
 
 export interface UserBillingSnapshot {
   uid: string;

@@ -7,8 +7,12 @@ import { GoogleGenAI, Type } from '@google/genai';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import multer from 'multer';
 import mammoth from 'mammoth';
-import * as XLSX from 'xlsx';
 import JSZip from 'jszip';
+import {
+  matrixToCsvText,
+  parseCsvTextToMatrix,
+  readXlsxToSheets,
+} from './src/utils/excelWorkbook.ts';
 import { validateFileSignature } from './src/utils/fileValidation.ts';
 import {
   generateContentWithRetry,
@@ -80,6 +84,15 @@ async function requireFirebaseAuth(
   res: Response,
   next: NextFunction
 ): Promise<void> {
+  if (!firebaseProjectId) {
+    res.status(503).json({
+      error: 'Authentication service is not configured on the server.',
+      code: 'AUTH_NOT_CONFIGURED',
+      retryable: false,
+    });
+    return;
+  }
+
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Authentication required. Missing Bearer token.' });
@@ -104,11 +117,20 @@ async function requireFirebaseAuth(
       return;
     }
 
+    if (payload.email_verified !== true) {
+      res.status(403).json({
+        error: 'Please verify your email address before accessing DataClean AI.',
+        code: 'EMAIL_NOT_VERIFIED',
+        retryable: false,
+      });
+      return;
+    }
+
     req.authUser = {
       uid,
       email: typeof payload.email === 'string' ? payload.email : undefined,
       displayName: typeof payload.name === 'string' ? payload.name : undefined,
-      emailVerified: Boolean(payload.email_verified),
+      emailVerified: true,
     };
     next();
   } catch (err) {
@@ -306,6 +328,9 @@ function deduplicateColumns(rawColumns: unknown[], maxCols = 30): string[] {
 
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Security headers for every response
 app.use((_req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -313,9 +338,208 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
+// Block public HTTP access to private server, database, secret, and configuration files (Audit Fix 10.4)
+const BLOCKED_EXACT_PATHS = new Set([
+  '/server.ts',
+  '/server.js',
+  '/server.mjs',
+  '/server.cjs',
+  '/package.json',
+  '/package-lock.json',
+  '/bun.lock',
+  '/bun.lockb',
+  '/yarn.lock',
+  '/pnpm-lock.yaml',
+  '/tsconfig.json',
+  '/vite.config.ts',
+  '/vite.config.js',
+  '/eslint.config.js',
+  '/eslint.config.mjs',
+  '/firebase-blueprint.json',
+  '/firestore.rules',
+  '/firestore.rules.test.ts',
+  '/firebase.json',
+  '/.firebaserc',
+  '/security_spec.md',
+  '/audit.md',
+  '/readme.md',
+  '/metadata.json',
+]);
+
+const BLOCKED_PREFIXES = ['/data/', '/server/'];
+
+function isSensitiveServerPath(rawUrlPath: string): boolean {
+  let decoded = rawUrlPath;
+  try {
+    decoded = decodeURIComponent(rawUrlPath);
+  } catch {
+    return true;
+  }
+  const normalized = decoded.replace(/\\/g, '/').replace(/\/+/g, '/').toLowerCase();
+
+  // Reject path traversal attempts
+  if (normalized.includes('..') || normalized.includes('\0')) {
+    return true;
+  }
+
+  // Never interfere with legitimate /api/* routes
+  if (normalized.startsWith('/api/')) {
+    return false;
+  }
+
+  // In Vite dev mode, allow Vite's own pre-bundled frontend dependency cache (/node_modules/.vite/)
+  if (process.env.NODE_ENV !== 'production' && normalized.startsWith('/node_modules/.vite/')) {
+    return false;
+  }
+
+  // Block hidden dotfiles/dotdirs (e.g., /.env, /.env.local, /.git/*) except /.well-known/
+  const segments = normalized.split('/').filter(Boolean);
+  if (
+    segments.some((seg) => seg.startsWith('.') && seg !== '.well-known')
+  ) {
+    return true;
+  }
+
+  if (normalized === '/data' || normalized === '/server') {
+    return true;
+  }
+  if (BLOCKED_PREFIXES.some((prefix) => normalized.startsWith(prefix))) {
+    return true;
+  }
+  if (BLOCKED_EXACT_PATHS.has(normalized)) {
+    return true;
+  }
+
+  // Also block Vite /@fs/ filesystem access targeting private server/config files
+  if (normalized.startsWith('/@fs/')) {
+    if (
+      normalized.includes('/data/') ||
+      normalized.includes('/server/') ||
+      normalized.endsWith('/server.ts') ||
+      normalized.endsWith('/package.json') ||
+      normalized.endsWith('/firebase-blueprint.json') ||
+      normalized.endsWith('/firestore.rules') ||
+      normalized.includes('/.env') ||
+      normalized.endsWith('/audit.md')
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (isSensitiveServerPath(req.path || req.originalUrl || '')) {
+    res.status(404).type('text/plain').send('Not Found');
+    return;
+  }
+  next();
+});
+
+// Memory-safe sliding window rate limiter with stale-key eviction and key cap (Audit Fix 6.1)
+function createSlidingWindowRateLimiter(options: {
+  windowMs: number;
+  maxRequests: number;
+  maxTrackedKeys?: number;
+  keyGenerator: (req: AuthenticatedRequest) => string;
+  message?: string;
+}) {
+  const buckets = new Map<string, number[]>();
+  const maxTrackedKeys = options.maxTrackedKeys ?? 10_000;
+  let lastSweepAt = Date.now();
+
+  const evictStale = (now: number) => {
+    for (const [k, stamps] of buckets.entries()) {
+      const fresh = stamps.filter((t) => now - t < options.windowMs);
+      if (fresh.length === 0) {
+        buckets.delete(k);
+      } else {
+        buckets.set(k, fresh);
+      }
+    }
+    if (buckets.size > maxTrackedKeys) {
+      const overflow = buckets.size - maxTrackedKeys;
+      let removed = 0;
+      for (const k of buckets.keys()) {
+        buckets.delete(k);
+        removed += 1;
+        if (removed >= overflow) break;
+      }
+    }
+    lastSweepAt = now;
+  };
+
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    if (now - lastSweepAt >= options.windowMs || buckets.size > maxTrackedKeys) {
+      evictStale(now);
+    }
+
+    const key = options.keyGenerator(req) || 'anon';
+    const existing = buckets.get(key) || [];
+    const timestamps = existing.filter((t) => now - t < options.windowMs);
+
+    if (timestamps.length >= options.maxRequests) {
+      const oldestTs = timestamps[0] ?? now;
+      const retryAfterSeconds = Math.max(1, Math.ceil((oldestTs + options.windowMs - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      res.setHeader('X-RateLimit-Limit', String(options.maxRequests));
+      res.setHeader('X-RateLimit-Remaining', '0');
+      res.status(429).json({
+        error:
+          options.message ||
+          'Too many requests in a short window. Please wait a few seconds and try again.',
+        code: 'RATE_LIMITED',
+        retryable: true,
+        retryAfterSeconds,
+      });
+      return;
+    }
+
+    timestamps.push(now);
+    buckets.delete(key);
+    buckets.set(key, timestamps);
+    res.setHeader('X-RateLimit-Limit', String(options.maxRequests));
+    res.setHeader('X-RateLimit-Remaining', String(Math.max(0, options.maxRequests - timestamps.length)));
+    next();
+  };
+}
+
+const rateLimitPublic = createSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 120,
+  keyGenerator: (req) => `pub:${req.ip || 'anon'}`,
+});
+
+const rateLimitWebhook = createSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 120,
+  keyGenerator: (req) => `wh:${req.ip || 'anon'}`,
+});
+
+const rateLimitBilling = createSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 60,
+  keyGenerator: (req) => `bill:${req.authUser?.uid || req.ip || 'anon'}`,
+});
+
+const rateLimitAdmin = createSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 90,
+  keyGenerator: (req) => `adm:${req.authUser?.uid || req.ip || 'anon'}`,
+});
+
+const rateLimitByUid = createSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 45,
+  keyGenerator: (req) => `ai:${req.authUser?.uid || req.ip || 'anon'}`,
+});
+
 // Stripe Webhook MUST receive raw Buffer BEFORE express.json() for cryptographic HMAC-SHA256 verification
 app.post(
   '/api/webhooks/stripe',
+  rateLimitWebhook,
   express.raw({ type: 'application/json', limit: '2mb' }),
   async (req: Request, res: Response) => {
     try {
@@ -366,25 +590,6 @@ app.post(
 );
 
 app.use(express.json({ limit: '12mb' }));
-
-// Per-user sliding window rate limiter (45 requests / 60s) to guard AI/parse endpoints
-const rateBucket = new Map<string, number[]>();
-function rateLimitByUid(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const key = req.authUser?.uid || req.ip || 'anon';
-  const now = Date.now();
-  const windowMs = 60_000;
-  const maxRequests = 45;
-  const timestamps = (rateBucket.get(key) || []).filter((t) => now - t < windowMs);
-  if (timestamps.length >= maxRequests) {
-    res.status(429).json({
-      error: 'Too many requests in a short window. Please wait a few seconds and try again.',
-    });
-    return;
-  }
-  timestamps.push(now);
-  rateBucket.set(key, timestamps);
-  next();
-}
 
 function replaceMissingInText(value: string): string {
   return value.replace(/\[MISSING\]/gi, 'NA').replace(/\bMISSING\b/g, 'NA');
@@ -736,14 +941,14 @@ function extractLegacyDocText(buffer: Buffer): string {
   return cleanedLines.join('\n').slice(0, 60000);
 }
 
-app.get('/api/health', (_req: Request, res: Response) => {
+app.get('/api/health', rateLimitPublic, (_req: Request, res: Response) => {
   res.json({ ok: true, service: 'Data Clean AI API' });
 });
 
 // ============================================================================
 // PUBLIC PRICING ROUTE — Strictly Customer-Safe (ZERO Internal AI Cost Data)
 // ============================================================================
-app.get('/api/public/plans', (_req: Request, res: Response) => {
+app.get('/api/public/plans', rateLimitPublic, (_req: Request, res: Response) => {
   res.json({
     plans: saasStore.getPublicPlans(),
     resetTimezone: 'Asia/Kolkata',
@@ -753,19 +958,51 @@ app.get('/api/public/plans', (_req: Request, res: Response) => {
 // ============================================================================
 // AUTHENTICATED USER BILLING, USAGE & SUBSCRIPTION ROUTES
 // ============================================================================
-app.get('/api/billing/me', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
-  try {
-    const snapshot = await saasStore.getUserBillingSnapshot(toSaasAuth(req));
-    res.json(snapshot);
-  } catch (err) {
-    handleRouteError(res, err, '/api/billing/me');
+app.get(
+  '/api/billing/me',
+  requireFirebaseAuth,
+  rateLimitBilling,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const snapshot = await saasStore.getUserBillingSnapshot(toSaasAuth(req));
+      res.json(snapshot);
+    } catch (err) {
+      handleRouteError(res, err, '/api/billing/me');
+    }
   }
-});
+);
+
+app.post(
+  '/api/billing/authorize-export',
+  requireFirebaseAuth,
+  rateLimitBilling,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { format } = (req.body || {}) as { format?: string };
+      const allowedFormats = ['pdf', 'docx', 'xlsx', 'csv', 'json', 'zip'] as const;
+      if (!format || !allowedFormats.includes(format as (typeof allowedFormats)[number])) {
+        res.status(400).json({
+          error: 'Please specify a valid export format (pdf, docx, xlsx, csv, json, zip).',
+          code: 'INVALID_EXPORT_FORMAT',
+          retryable: false,
+        });
+        return;
+      }
+      const decision = await saasStore.authorizeExportFormat(
+        toSaasAuth(req),
+        format as (typeof allowedFormats)[number]
+      );
+      res.json(decision);
+    } catch (err) {
+      handleRouteError(res, err, '/api/billing/authorize-export');
+    }
+  }
+);
 
 app.post(
   '/api/billing/checkout',
   requireFirebaseAuth,
-  rateLimitByUid,
+  rateLimitBilling,
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const { planId } = (req.body || {}) as { planId?: string };
@@ -791,7 +1028,7 @@ app.post(
 app.post(
   '/api/billing/subscription/cancel',
   requireFirebaseAuth,
-  rateLimitByUid,
+  rateLimitBilling,
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const snapshot = await saasStore.cancelUserSubscription(toSaasAuth(req));
@@ -804,12 +1041,13 @@ app.post(
 
 // ============================================================================
 // PRIVATE ADMIN-ONLY MANAGEMENT & AI COST BUDGET PROTECTION ROUTES
-// Strictly verified by requireFirebaseAuth + requireAdminAuth
+// Strictly verified by requireFirebaseAuth + requireAdminAuth + rateLimitAdmin
 // ============================================================================
 app.get(
   '/api/admin/overview',
   requireFirebaseAuth,
   requireAdminAuth,
+  rateLimitAdmin,
   async (_req: AuthenticatedRequest, res: Response) => {
     try {
       const snapshot = await saasStore.getAdminDashboardSnapshot();
@@ -824,6 +1062,7 @@ app.patch(
   '/api/admin/plans/:planId',
   requireFirebaseAuth,
   requireAdminAuth,
+  rateLimitAdmin,
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const planId = req.params.planId as SaasPlanId;
@@ -860,6 +1099,7 @@ app.post(
   '/api/admin/ai-control',
   requireFirebaseAuth,
   requireAdminAuth,
+  rateLimitAdmin,
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const body = (req.body || {}) as {
@@ -889,6 +1129,7 @@ app.post(
   '/api/admin/users/:uid/suspend',
   requireFirebaseAuth,
   requireAdminAuth,
+  rateLimitAdmin,
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const targetUid = String(req.params.uid || '').trim();
@@ -905,6 +1146,7 @@ app.post(
   '/api/admin/users/:uid/restore',
   requireFirebaseAuth,
   requireAdminAuth,
+  rateLimitAdmin,
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const targetUid = String(req.params.uid || '').trim();
@@ -921,6 +1163,7 @@ app.post(
   '/api/admin/subscriptions/:uid',
   requireFirebaseAuth,
   requireAdminAuth,
+  rateLimitAdmin,
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const targetUid = String(req.params.uid || '').trim();
@@ -954,6 +1197,7 @@ app.post(
   '/api/admin/alerts/:alertId/ack',
   requireFirebaseAuth,
   requireAdminAuth,
+  rateLimitAdmin,
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const alertId = String(req.params.alertId || '').trim();
@@ -1049,36 +1293,49 @@ app.post(
         return;
       }
 
-      // 1. CSV & Excel (XLSX / XLS)
+      // 1. CSV & Excel (XLSX) — Securely parsed with PapaParse + ExcelJS (Audit Fix 9.1)
       if (fileType === 'csv' || fileType === 'xlsx') {
-        const cleanBuffer =
-          fileType === 'csv'
-            ? Buffer.from(file.buffer.toString('utf-8').replace(/^\uFEFF/, ''), 'utf-8')
-            : file.buffer;
-        const workbook = XLSX.read(cleanBuffer, { type: 'buffer', cellDates: true });
-        const sheetNames = (workbook.SheetNames || []).slice(0, 20);
-        if (sheetNames.length === 0) {
-          res.status(400).json({ error: 'The spreadsheet file contains no readable worksheets.' });
-          return;
-        }
-
-        // Pick the first non-empty worksheet if sheet 0 is blank
-        let primarySheet = workbook.Sheets[sheetNames[0]];
+        let sheetNames: string[] = [];
         let nonEmptyMatrix: unknown[][] = [];
-        for (const sName of sheetNames) {
-          const candidateSheet = workbook.Sheets[sName];
-          const candidateMatrix = XLSX.utils.sheet_to_json<unknown[]>(candidateSheet, {
-            header: 1,
-            defval: '',
-            raw: true,
-          });
-          const filtered = candidateMatrix.filter(
-            (row) => Array.isArray(row) && row.some((cell) => String(cell ?? '').trim() !== '')
-          );
-          if (filtered.length > 0) {
-            primarySheet = candidateSheet;
-            nonEmptyMatrix = filtered;
-            break;
+
+        if (fileType === 'csv') {
+          const rawCsvText = file.buffer.toString('utf-8').replace(/^\uFEFF/, '');
+          if (!rawCsvText.trim()) {
+            res.status(400).json({ error: 'The uploaded CSV file is empty.' });
+            return;
+          }
+          sheetNames = ['Sheet1'];
+          nonEmptyMatrix = parseCsvTextToMatrix(rawCsvText);
+        } else {
+          let parsedWorkbook: Awaited<ReturnType<typeof readXlsxToSheets>>;
+          try {
+            parsedWorkbook = await readXlsxToSheets(file.buffer, 20);
+          } catch (xlsxErr) {
+            res.status(400).json({
+              error:
+                xlsxErr instanceof Error
+                  ? xlsxErr.message
+                  : `Could not read "${originalName}". The spreadsheet may be corrupted or password-protected.`,
+            });
+            return;
+          }
+
+          sheetNames = parsedWorkbook.sheetNames;
+          if (sheetNames.length === 0) {
+            res.status(400).json({ error: 'The spreadsheet file contains no readable worksheets.' });
+            return;
+          }
+
+          // Pick the first non-empty worksheet if sheet 0 is blank
+          for (const sName of sheetNames) {
+            const candidateMatrix = parsedWorkbook.sheets[sName] || [];
+            const filtered = candidateMatrix.filter(
+              (row) => Array.isArray(row) && row.some((cell) => String(cell ?? '').trim() !== '')
+            );
+            if (filtered.length > 0) {
+              nonEmptyMatrix = filtered;
+              break;
+            }
           }
         }
 
@@ -1099,7 +1356,7 @@ app.post(
           });
         }
 
-        const rawCsv = XLSX.utils.sheet_to_csv(primarySheet, { blankrows: false });
+        const rawCsv = nonEmptyMatrix.length > 0 ? matrixToCsvText(nonEmptyMatrix) : '';
         const cleanedCsvLines = rawCsv
           .split(/\r?\n/)
           .filter((line) => line.replace(/,/g, '').trim().length > 0)
@@ -1388,37 +1645,40 @@ app.post(
           innerFileNames.push(innerBaseName);
 
           if (innerType === 'csv' || innerType === 'xlsx') {
-            const wb = XLSX.read(innerBuf, { type: 'buffer', cellDates: true });
-            const firstSheet = wb.SheetNames?.[0];
-            if (firstSheet) {
-              const sheet = wb.Sheets[firstSheet];
-              const csvChunk = XLSX.utils.sheet_to_csv(sheet).trim();
-              if (csvChunk) {
-                textSections.push(`=== File: ${innerBaseName} ===\n${csvChunk}`);
+            try {
+              let nonEmpty: unknown[][] = [];
+              if (innerType === 'csv') {
+                nonEmpty = parseCsvTextToMatrix(innerBuf.toString('utf-8'));
+              } else {
+                const parsedInner = await readXlsxToSheets(innerBuf, 20);
+                const firstSheet = parsedInner.sheetNames[0];
+                if (firstSheet) {
+                  nonEmpty = (parsedInner.sheets[firstSheet] || []).filter(
+                    (row) => Array.isArray(row) && row.some((cell) => String(cell ?? '').trim() !== '')
+                  );
+                }
               }
-              if (primaryColumns.length === 0) {
-                const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-                  header: 1,
-                  defval: '',
-                  raw: false,
-                });
-                const nonEmpty = matrix.filter(
-                  (row) => Array.isArray(row) && row.some((cell) => String(cell ?? '').trim() !== '')
-                );
-                if (nonEmpty.length > 0) {
+
+              if (nonEmpty.length > 0) {
+                const csvChunk = matrixToCsvText(nonEmpty).trim();
+                if (csvChunk) {
+                  textSections.push(`=== File: ${innerBaseName} ===\n${csvChunk}`);
+                }
+                if (primaryColumns.length === 0) {
                   primaryColumns = deduplicateColumns(nonEmpty[0] as unknown[], 30);
                   primaryRows = nonEmpty.slice(1, 201).map((r) => {
                     const arr = r as unknown[];
                     const rec: Record<string, string> = {};
                     primaryColumns.forEach((col, idx) => {
-                      const val = arr[idx] !== undefined && arr[idx] !== null ? String(arr[idx]) : '';
-                      rec[col] = val;
+                      rec[col] = formatCellValue(arr[idx]);
                     });
                     return rec;
                   });
                   primaryRowCount = Math.max(0, nonEmpty.length - 1);
                 }
               }
+            } catch (sheetErr) {
+              console.warn(`Skipped unreadable spreadsheet "${innerBaseName}" inside ZIP:`, sheetErr);
             }
           } else if (innerType === 'json') {
             try {

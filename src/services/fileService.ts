@@ -1,5 +1,10 @@
 import Papa from 'papaparse';
-import * as XLSX from 'xlsx';
+import {
+  buildXlsxArrayBuffer,
+  matrixToCsvText,
+  parseCsvTextToMatrix,
+  readXlsxToSheets,
+} from '../utils/excelWorkbook';
 import { auth } from '../firebase';
 import { BLUEPRINT_LIMITS, type ParsedFileResponse } from '../types';
 import {
@@ -182,7 +187,8 @@ export async function parseFileLocallyFallback(file: File): Promise<ParsedFileRe
   if (lower.endsWith('.csv') || lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
     const isCsv = lower.endsWith('.csv');
     const fileType = isCsv ? 'csv' : 'xlsx';
-    let workbook: XLSX.WorkBook;
+    let sheetNames: string[] = [];
+    let nonEmptyMatrix: unknown[][] = [];
 
     try {
       if (isCsv) {
@@ -195,15 +201,38 @@ export async function parseFileLocallyFallback(file: File): Promise<ParsedFileRe
             attempts: 1,
           });
         }
-        workbook = XLSX.read(rawText, { type: 'string', cellDates: true });
+        sheetNames = ['Sheet1'];
+        nonEmptyMatrix = parseCsvTextToMatrix(rawText);
       } else {
         const arrayBuffer = await file.arrayBuffer();
-        workbook = XLSX.read(new Uint8Array(arrayBuffer), { type: 'array', cellDates: true });
+        const parsedWorkbook = await readXlsxToSheets(arrayBuffer, BLUEPRINT_LIMITS.MAX_SHEETS);
+        sheetNames = parsedWorkbook.sheetNames;
+        if (sheetNames.length === 0) {
+          throw new ApiRequestError('The spreadsheet file contains no readable worksheets.', {
+            status: 400,
+            code: 'BAD_REQUEST',
+            retryable: false,
+            attempts: 1,
+          });
+        }
+
+        for (const sName of sheetNames) {
+          const candidateMatrix = parsedWorkbook.sheets[sName] || [];
+          const filtered = candidateMatrix.filter(
+            (row) => Array.isArray(row) && row.some((cell) => String(cell ?? '').trim() !== '')
+          );
+          if (filtered.length > 0) {
+            nonEmptyMatrix = filtered;
+            break;
+          }
+        }
       }
     } catch (parseErr) {
       if (parseErr instanceof ApiRequestError) throw parseErr;
       throw new ApiRequestError(
-        `Could not read "${safeName}". The spreadsheet may be corrupted or password-protected.`,
+        parseErr instanceof Error && parseErr.message
+          ? parseErr.message
+          : `Could not read "${safeName}". The spreadsheet may be corrupted or password-protected.`,
         {
           status: 400,
           code: 'BAD_REQUEST',
@@ -211,35 +240,6 @@ export async function parseFileLocallyFallback(file: File): Promise<ParsedFileRe
           attempts: 1,
         }
       );
-    }
-
-    const sheetNames = (workbook.SheetNames || []).slice(0, BLUEPRINT_LIMITS.MAX_SHEETS);
-    if (sheetNames.length === 0) {
-      throw new ApiRequestError('The spreadsheet file contains no readable worksheets.', {
-        status: 400,
-        code: 'BAD_REQUEST',
-        retryable: false,
-        attempts: 1,
-      });
-    }
-
-    let primarySheet = workbook.Sheets[sheetNames[0]];
-    let nonEmptyMatrix: unknown[][] = [];
-    for (const sName of sheetNames) {
-      const candidateSheet = workbook.Sheets[sName];
-      const candidateMatrix = XLSX.utils.sheet_to_json<unknown[]>(candidateSheet, {
-        header: 1,
-        defval: '',
-        raw: true,
-      });
-      const filtered = candidateMatrix.filter(
-        (row) => Array.isArray(row) && row.some((cell) => String(cell ?? '').trim() !== '')
-      );
-      if (filtered.length > 0) {
-        primarySheet = candidateSheet;
-        nonEmptyMatrix = filtered;
-        break;
-      }
     }
 
     let columns: string[] = [];
@@ -256,7 +256,7 @@ export async function parseFileLocallyFallback(file: File): Promise<ParsedFileRe
       });
     }
 
-    const rawCsv = XLSX.utils.sheet_to_csv(primarySheet, { blankrows: false });
+    const rawCsv = nonEmptyMatrix.length > 0 ? matrixToCsvText(nonEmptyMatrix) : '';
     const cleanedCsvLines = rawCsv
       .split(/\r?\n/)
       .filter((line) => line.replace(/,/g, '').trim().length > 0)
@@ -795,11 +795,11 @@ export function exportRowsToCsv(
   triggerCrossPlatformDownload(blob, fileName);
 }
 
-export function exportRowsToExcel(
+export async function exportRowsToExcel(
   columns: string[],
   rows: Record<string, string>[],
   baseName: string
-): void {
+): Promise<void> {
   if (columns.length === 0 || rows.length === 0) return;
 
   const orderedRows = rows.map((row) => {
@@ -810,18 +810,13 @@ export function exportRowsToExcel(
     return out;
   });
 
-  const worksheet = XLSX.utils.json_to_sheet(orderedRows, { header: columns });
-  worksheet['!cols'] = columns.map((col) => {
-    const maxCellLen = orderedRows.reduce(
-      (max, r) => Math.max(max, String(r[col] || '').length),
-      col.length
-    );
-    return { wch: Math.min(Math.max(maxCellLen + 3, 12), 48) };
-  });
-
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, 'Cleaned Data');
-  const arrayBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+  const arrayBuffer = await buildXlsxArrayBuffer([
+    {
+      name: 'Cleaned Data',
+      columns,
+      rows: orderedRows,
+    },
+  ]);
   const blob = new Blob([arrayBuffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });

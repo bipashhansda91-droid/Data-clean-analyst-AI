@@ -1,5 +1,10 @@
 import Papa from 'papaparse';
-import * as XLSX from 'xlsx';
+import {
+  buildXlsxArrayBuffer,
+  type ExcelSheetDefinition,
+} from '../utils/excelWorkbook';
+import { auth } from '../firebase';
+import { authorizeExportFormat } from './saasService';
 import {
   AlignmentType,
   BorderStyle,
@@ -425,7 +430,9 @@ export async function generateDocxFile(rawPayload: ExportPayload): Promise<Gener
 // ============================================================================
 // 3. Excel XLSX Export (Data + Executive Summary + Column Stats + Trends + Insights)
 // ============================================================================
-export function generateExcelFile(rawPayload: ExportPayload): GeneratedExportFile {
+export async function generateExcelFile(
+  rawPayload: ExportPayload
+): Promise<GeneratedExportFile> {
   const payload = sanitizeExportPayload(rawPayload);
   const orderedRows = payload.rows.map((row) => {
     const out: Record<string, string> = {};
@@ -435,17 +442,13 @@ export function generateExcelFile(rawPayload: ExportPayload): GeneratedExportFil
     return out;
   });
 
-  const dataSheet = XLSX.utils.json_to_sheet(orderedRows, { header: payload.columns });
-  dataSheet['!cols'] = payload.columns.map((col) => {
-    const maxLen = orderedRows.reduce(
-      (max, r) => Math.max(max, String(r[col] || '').length),
-      col.length
-    );
-    return { wch: Math.min(Math.max(maxLen + 3, 12), 48) };
-  });
-
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, dataSheet, 'Cleaned Data');
+  const sheets: ExcelSheetDefinition[] = [
+    {
+      name: 'Cleaned Data',
+      columns: payload.columns,
+      rows: orderedRows,
+    },
+  ];
 
   if (payload.includeSummary !== false) {
     const qualityScore = computeDataQualityScore(payload.columns, payload.rows);
@@ -479,11 +482,28 @@ export function generateExcelFile(rawPayload: ExportPayload): GeneratedExportFil
       { Field: 'Description', Value: payload.description || '' },
       { Field: 'Executive Summary', Value: payload.summary || '' },
     ];
-    const summarySheet = XLSX.utils.json_to_sheet(summaryRows, { header: ['Field', 'Value'] });
-    summarySheet['!cols'] = [{ wch: 24 }, { wch: 78 }];
-    XLSX.utils.book_append_sheet(workbook, summarySheet, 'Report Summary');
+    sheets.push({
+      name: 'Report Summary',
+      columns: ['Field', 'Value'],
+      rows: summaryRows,
+      columnWidths: [24, 78],
+    });
 
     if (profiles.length > 0) {
+      const statColumns = [
+        'Col',
+        'Column Name',
+        'Type',
+        'Populated',
+        'Missing',
+        'Unique',
+        'Total',
+        'Average',
+        'Median',
+        'Min',
+        'Max',
+        'Outliers',
+      ];
       const statRows = profiles.map((p) => ({
         Col: p.excelLetter,
         'Column Name': p.name,
@@ -498,22 +518,12 @@ export function generateExcelFile(rawPayload: ExportPayload): GeneratedExportFil
         Max: p.max !== null ? formatMetricNumber(p.max) : '—',
         Outliers: p.outliersCount,
       }));
-      const statsSheet = XLSX.utils.json_to_sheet(statRows);
-      statsSheet['!cols'] = [
-        { wch: 6 },
-        { wch: 22 },
-        { wch: 12 },
-        { wch: 11 },
-        { wch: 10 },
-        { wch: 10 },
-        { wch: 14 },
-        { wch: 14 },
-        { wch: 14 },
-        { wch: 12 },
-        { wch: 12 },
-        { wch: 10 },
-      ];
-      XLSX.utils.book_append_sheet(workbook, statsSheet, 'Column Statistics');
+      sheets.push({
+        name: 'Column Statistics',
+        columns: statColumns,
+        rows: statRows,
+        columnWidths: [6, 22, 12, 11, 10, 10, 14, 14, 14, 12, 12, 10],
+      });
     }
 
     if (trends.monthlySeries.points.length > 0) {
@@ -533,9 +543,12 @@ export function generateExcelFile(rawPayload: ExportPayload): GeneratedExportFil
           'Share (%)': `${pt.sharePercent}%`,
         })),
       ];
-      const trendSheet = XLSX.utils.json_to_sheet(trendRows);
-      trendSheet['!cols'] = [{ wch: 36 }, { wch: 18 }, { wch: 14 }, { wch: 10 }, { wch: 12 }];
-      XLSX.utils.book_append_sheet(workbook, trendSheet, 'Trend Analysis');
+      sheets.push({
+        name: 'Trend Analysis',
+        columns: ['Series', 'Period', 'Value', 'Records', 'Share (%)'],
+        rows: trendRows,
+        columnWidths: [36, 18, 14, 10, 12],
+      });
     }
 
     if (insights.length > 0) {
@@ -546,13 +559,16 @@ export function generateExcelFile(rawPayload: ExportPayload): GeneratedExportFil
         Finding: ins.title,
         Details: ins.detail,
       }));
-      const insightSheet = XLSX.utils.json_to_sheet(insightRows);
-      insightSheet['!cols'] = [{ wch: 5 }, { wch: 14 }, { wch: 12 }, { wch: 36 }, { wch: 76 }];
-      XLSX.utils.book_append_sheet(workbook, insightSheet, 'Key Insights');
+      sheets.push({
+        name: 'Key Insights',
+        columns: ['#', 'Category', 'Severity', 'Finding', 'Details'],
+        rows: insightRows,
+        columnWidths: [5, 14, 12, 36, 76],
+      });
     }
   }
 
-  const arrayBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+  const arrayBuffer = await buildXlsxArrayBuffer(sheets);
   const mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   const blob = new Blob([arrayBuffer], { type: mimeType });
 
@@ -612,27 +628,35 @@ export function generateJsonFile(rawPayload: ExportPayload): GeneratedExportFile
 // 5. ZIP Bundle Export (Includes Cleaned PDF, DOCX, XLSX, CSV, JSON & Summary)
 // ============================================================================
 export async function generateZipBundleFile(
-  rawPayload: ExportPayload
+  rawPayload: ExportPayload,
+  options?: { includePdfDocx?: boolean }
 ): Promise<GeneratedExportFile> {
   const payload = sanitizeExportPayload(rawPayload);
   if (payload.columns.length === 0) {
     throw new Error('Cannot generate ZIP archive: no structured columns are available to export.');
   }
 
+  const includePdfDocx = options?.includePdfDocx !== false;
   const zip = new JSZip();
   const stem = toSafeFileStem(payload.title);
 
   const csvFile = generateCsvFile(payload);
   const jsonFile = generateJsonFile(payload);
-  const excelFile = generateExcelFile(payload);
-  const pdfFile = generatePdfFile(payload);
-  const docxFile = await generateDocxFile(payload);
+  const excelFile = await generateExcelFile(payload);
 
   zip.file(csvFile.fileName, await csvFile.blob.arrayBuffer());
   zip.file(jsonFile.fileName, await jsonFile.blob.arrayBuffer());
   zip.file(excelFile.fileName, await excelFile.blob.arrayBuffer());
-  zip.file(pdfFile.fileName, await pdfFile.blob.arrayBuffer());
-  zip.file(docxFile.fileName, await docxFile.blob.arrayBuffer());
+
+  const includedFileNames: string[] = [];
+  if (includePdfDocx) {
+    const pdfFile = generatePdfFile(payload);
+    const docxFile = await generateDocxFile(payload);
+    zip.file(pdfFile.fileName, await pdfFile.blob.arrayBuffer());
+    zip.file(docxFile.fileName, await docxFile.blob.arrayBuffer());
+    includedFileNames.push(pdfFile.fileName, docxFile.fileName);
+  }
+  includedFileNames.push(excelFile.fileName, csvFile.fileName, jsonFile.fileName);
 
   const summaryText = [
     `DataClean AI — Cleaned Export Bundle`,
@@ -648,11 +672,10 @@ export async function generateZipBundleFile(
     payload.summary || 'Cleaned dataset generated by DataClean AI.',
     '',
     'Included Files:',
-    `- ${pdfFile.fileName}`,
-    `- ${docxFile.fileName}`,
-    `- ${excelFile.fileName}`,
-    `- ${csvFile.fileName}`,
-    `- ${jsonFile.fileName}`,
+    ...includedFileNames.map((name) => `- ${name}`),
+    ...(includePdfDocx
+      ? []
+      : ['', 'Note: PDF and DOCX report exports require an active Medium, Long, or Very Long plan.']),
   ].join('\n');
 
   zip.file('cleaning-summary.txt', summaryText);
@@ -673,7 +696,8 @@ export async function generateZipBundleFile(
 
 export async function generateExportByFormat(
   format: ExportFormat,
-  payload: ExportPayload
+  payload: ExportPayload,
+  options?: { includePdfDocx?: boolean }
 ): Promise<GeneratedExportFile> {
   switch (format) {
     case 'pdf':
@@ -687,7 +711,7 @@ export async function generateExportByFormat(
     case 'json':
       return generateJsonFile(payload);
     case 'zip':
-      return generateZipBundleFile(payload);
+      return generateZipBundleFile(payload, options);
   }
 }
 
@@ -695,7 +719,22 @@ export async function downloadExportByFormat(
   format: ExportFormat,
   payload: ExportPayload
 ): Promise<GeneratedExportFile> {
-  const generated = await generateExportByFormat(format, payload);
+  let includePdfDocx = true;
+
+  // Server-authoritative entitlement check for paid-only PDF/DOCX exports (Audit Fix 3.4)
+  if (format === 'pdf' || format === 'docx' || format === 'zip') {
+    if (!auth.currentUser) {
+      if (format === 'pdf' || format === 'docx') {
+        throw new Error('Please sign in with a verified account to export PDF or Word (DOCX) reports.');
+      }
+      includePdfDocx = false;
+    } else {
+      const decision = await authorizeExportFormat(format);
+      includePdfDocx = decision.allowPdfDocxExport;
+    }
+  }
+
+  const generated = await generateExportByFormat(format, payload, { includePdfDocx });
   triggerCrossPlatformDownload(generated.blob, generated.fileName);
   return generated;
 }

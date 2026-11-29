@@ -71,7 +71,7 @@ import {
 } from './components/PolicyPagesView';
 import { fetchUserBillingSnapshot } from './services/saasService';
 import {
-  DEFAULT_ADMIN_PLANS,
+  DEFAULT_PUBLIC_PLANS,
   normalizePlanId,
   type UserBillingSnapshot,
 } from './shared/saasPlans';
@@ -741,7 +741,7 @@ export default function App() {
   const initials = getInitials(profile.displayName, profile.email);
   const effectivePlanId = billing?.planId ?? normalizePlanId(profile.plan);
   const planLabel =
-    billing?.planName ?? DEFAULT_ADMIN_PLANS[effectivePlanId].name;
+    billing?.planName ?? DEFAULT_PUBLIC_PLANS[effectivePlanId].name;
 
   interface SidebarItem {
     id: string;

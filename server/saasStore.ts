@@ -4,13 +4,15 @@ import path from 'node:path';
 import {
   calculateAiCostUsd,
   DEFAULT_ADMIN_PLANS,
+  toPublicPlanConfig,
+} from './adminPlanDefaults.ts';
+import {
   getKolkataDateKey,
   getKolkataMonthKey,
   getNextKolkataMidnightIso,
   isPaidPlan,
   normalizePlanId,
   PLAN_ORDER,
-  toPublicPlanConfig,
   type AdminAuditRecord,
   type AdminBudgetAlert,
   type AdminDashboardSnapshot,
@@ -227,12 +229,13 @@ export class SaasStore {
   }
 
   private ensureUserRecordInternal(
-    authUser: { uid: string; email?: string; displayName?: string },
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
     now: Date = new Date()
   ): StoredUser {
     const existing = this.db.users[authUser.uid];
     const normalizedEmail = String(authUser.email || existing?.email || '').trim().toLowerCase();
-    const isAdminEmail = normalizedEmail === BOOTSTRAPPED_ADMIN_EMAIL;
+    const isVerifiedAdminEmail =
+      authUser.emailVerified === true && normalizedEmail === BOOTSTRAPPED_ADMIN_EMAIL;
     const nowIso = now.toISOString();
     const todayIst = getKolkataDateKey(now);
     const monthIst = getKolkataMonthKey(now);
@@ -245,7 +248,7 @@ export class SaasStore {
         displayName:
           authUser.displayName?.trim() ||
           (normalizedEmail ? normalizedEmail.split('@')[0] : 'Data Clean User'),
-        role: isAdminEmail ? 'admin' : 'user',
+        role: isVerifiedAdminEmail ? 'admin' : 'user',
         suspended: false,
         planId: 'free',
         subscriptionStatus: 'active',
@@ -292,7 +295,7 @@ export class SaasStore {
       existing.email = normalizedEmail;
       dirty = true;
     }
-    if (isAdminEmail && existing.role !== 'admin') {
+    if (isVerifiedAdminEmail && existing.role !== 'admin') {
       existing.role = 'admin';
       dirty = true;
     }
@@ -348,11 +351,69 @@ export class SaasStore {
     return existing;
   }
 
-  isAdminUser(authUser: { uid: string; email?: string }): boolean {
+  isAdminUser(authUser: { uid: string; email?: string; emailVerified?: boolean }): boolean {
+    if (authUser.emailVerified !== true) return false;
     const email = String(authUser.email || '').trim().toLowerCase();
-    if (email === BOOTSTRAPPED_ADMIN_EMAIL) return true;
     const stored = this.db.users[authUser.uid];
+    if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
+      return !stored?.suspended;
+    }
     return stored?.role === 'admin' && !stored.suspended;
+  }
+
+  /**
+   * Authoritative server-side export format authorization.
+   * Enforces paid-only PDF and DOCX exports on Medium, Long, and Very Long plans (or verified admins).
+   */
+  async authorizeExportFormat(
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
+    format: 'pdf' | 'docx' | 'xlsx' | 'csv' | 'json' | 'zip',
+    now: Date = new Date()
+  ): Promise<{
+    allowed: boolean;
+    format: 'pdf' | 'docx' | 'xlsx' | 'csv' | 'json' | 'zip';
+    planId: SaasPlanId;
+    planName: string;
+    allowPdfDocxExport: boolean;
+  }> {
+    return this.withLock(() => {
+      const user = this.ensureUserRecordInternal(authUser, now);
+
+      if (user.suspended) {
+        throw new SaasEnforcementError(
+          'Your account has been suspended by an administrator. Please contact support.',
+          403,
+          'ACCOUNT_SUSPENDED'
+        );
+      }
+
+      const plan = this.db.plans[user.planId];
+      const isAdmin = this.isAdminUser(authUser);
+      const hasPaidPdfDocxEntitlement =
+        isAdmin ||
+        (plan.allowPdfDocxExport && (!isPaidPlan(user.planId) || user.subscriptionStatus === 'active'));
+
+      if ((format === 'pdf' || format === 'docx') && !hasPaidPdfDocxEntitlement) {
+        throw new SaasEnforcementError(
+          `PDF and Word (DOCX) exports require an active Medium, Long, or Very Long subscription. Your current plan (${plan.name}) supports Excel, CSV, and JSON exports.`,
+          403,
+          'EXPORT_PLAN_REQUIRED',
+          {
+            format,
+            currentPlanId: user.planId,
+            requiredPlans: ['medium', 'long', 'very_long'],
+          }
+        );
+      }
+
+      return {
+        allowed: true,
+        format,
+        planId: user.planId,
+        planName: plan.name,
+        allowPdfDocxExport: hasPaidPdfDocxEntitlement,
+      };
+    });
   }
 
   /**
@@ -371,7 +432,7 @@ export class SaasStore {
   }
 
   async getUserBillingSnapshot(
-    authUser: { uid: string; email?: string; displayName?: string },
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
     now: Date = new Date()
   ): Promise<UserBillingSnapshot> {
     return this.withLock(() => {
@@ -467,7 +528,7 @@ export class SaasStore {
    *  6. Duplicate rapid request prevention
    */
   async verifyAndConsumeFileAllowance(
-    authUser: { uid: string; email?: string; displayName?: string },
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
     params: {
       fileName: string;
       fileType: string;
@@ -619,7 +680,7 @@ export class SaasStore {
    * Never exposes internal cost numbers or budget amounts in user-facing error messages!
    */
   async reserveAiExecution(
-    authUser: { uid: string; email?: string; displayName?: string },
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
     params: {
       estimatedInputTokens?: number;
       estimatedOutputTokens?: number;
@@ -731,7 +792,7 @@ export class SaasStore {
    * - Evaluates 80% warning, 95% critical, and 100% hard-stop AI Cost Budget thresholds
    */
   async settleAiExecution(
-    authUser: { uid: string; email?: string; displayName?: string },
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
     params: {
       reservationId: string;
       action: PublicUsageRecord['action'];
@@ -944,7 +1005,7 @@ export class SaasStore {
    * Never fakes a checkout or activates a subscription without verified webhook confirmation.
    */
   async createCheckoutSession(
-    authUser: { uid: string; email?: string; displayName?: string },
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
     params: { planId: SaasPlanId; appBaseUrl: string }
   ): Promise<{ checkoutUrl: string; sessionId: string }> {
     const planId = normalizePlanId(params.planId);
@@ -1350,7 +1411,7 @@ export class SaasStore {
   }
 
   async cancelUserSubscription(
-    authUser: { uid: string; email?: string; displayName?: string }
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean }
   ): Promise<{ status: SubscriptionStatus; cancelAtPeriodEnd: boolean; renewalDate: string }> {
     return this.withLock(async () => {
       const user = this.ensureUserRecordInternal(authUser);

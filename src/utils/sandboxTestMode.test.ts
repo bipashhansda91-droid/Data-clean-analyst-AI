@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import * as XLSX from 'xlsx';
+import { buildXlsxArrayBuffer, readXlsxToSheets } from './excelWorkbook';
 import {
   analyzeDatasetQuality,
   computeSideBySideDiff,
@@ -29,16 +29,16 @@ describe('Sandbox Test Mode — Full Sample CSV & Excel Cleaning Run (0 Real Cre
     expect(parsedCsv.columns).toEqual(['Full Name', 'Email', 'Phone', 'Address', 'City', 'PIN Code']);
     expect(parsedCsv.rows).toHaveLength(5);
 
-    const wsIn = XLSX.utils.json_to_sheet(parsedCsv.rows);
-    const wbIn = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wbIn, wsIn, 'SampleTest');
-    const xlsxBuf = XLSX.write(wbIn, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
-    const wbRead = XLSX.read(xlsxBuf, { type: 'buffer' });
-    const excelRows = XLSX.utils.sheet_to_json<Record<string, string>>(
-      wbRead.Sheets[wbRead.SheetNames[0]],
-      { defval: '' }
-    );
-    expect(excelRows).toHaveLength(5);
+    const xlsxBuf = await buildXlsxArrayBuffer([
+      {
+        name: 'SampleTest',
+        columns: parsedCsv.columns,
+        rows: parsedCsv.rows,
+      },
+    ]);
+    const wbRead = await readXlsxToSheets(xlsxBuf);
+    const excelMatrix = wbRead.sheets[wbRead.sheetNames[0]];
+    expect(excelMatrix.slice(1)).toHaveLength(5);
 
     // 2. Detect duplicates
     const quality = analyzeDatasetQuality(parsedCsv.columns, parsedCsv.rows, {
@@ -117,13 +117,19 @@ describe('Sandbox Test Mode — Full Sample CSV & Excel Cleaning Run (0 Real Cre
       issuesFixedCount: 1 + 4 + standardized.stats.totalCellsModified,
     };
 
-    const excelExport = generateExcelFile(exportPayload);
+    const excelExport = await generateExcelFile(exportPayload);
     expect(excelExport.fileName).toMatch(/\.xlsx$/);
     expect(excelExport.blob.size).toBeGreaterThan(1000);
-    const wbOut = XLSX.read(await excelExport.blob.arrayBuffer(), { type: 'array' });
-    const exportedRows = XLSX.utils.sheet_to_json<Record<string, string>>(
-      wbOut.Sheets['Cleaned Data']
-    );
+    const wbOut = await readXlsxToSheets(await excelExport.blob.arrayBuffer());
+    const exportedMatrix = wbOut.sheets['Cleaned Data'];
+    const exportedHeaders = exportedMatrix[0].map((c) => String(c ?? ''));
+    const exportedRows = exportedMatrix.slice(1).map((row) => {
+      const rec: Record<string, string> = {};
+      exportedHeaders.forEach((col, idx) => {
+        rec[col] = String(row[idx] ?? '');
+      });
+      return rec;
+    });
     expect(exportedRows).toHaveLength(4);
     expect(exportedRows[0]['Full Name']).toBe('Rahul Hansda');
 

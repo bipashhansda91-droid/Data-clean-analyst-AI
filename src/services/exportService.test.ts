@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import * as XLSX from 'xlsx';
+import { readXlsxToSheets } from '../utils/excelWorkbook';
 import {
   buildCsvText,
   buildJsonText,
@@ -107,15 +107,15 @@ describe('exportService', () => {
     expect(jsonFile.fileName).toBe('customer-leads-q4-cleaned.json');
     expect(jsonFile.blob.size).toBeGreaterThan(0);
 
-    const excelFile = generateExcelFile(RICH_ANALYTICS_PAYLOAD);
+    const excelFile = await generateExcelFile(RICH_ANALYTICS_PAYLOAD);
     expect(excelFile.fileName).toBe('annual-sales-operations-report-cleaned.xlsx');
     expect(excelFile.blob.size).toBeGreaterThan(0);
-    const wb = XLSX.read(await excelFile.blob.arrayBuffer(), { type: 'array' });
-    expect(wb.SheetNames).toContain('Cleaned Data');
-    expect(wb.SheetNames).toContain('Report Summary');
-    expect(wb.SheetNames).toContain('Column Statistics');
-    expect(wb.SheetNames).toContain('Trend Analysis');
-    expect(wb.SheetNames).toContain('Key Insights');
+    const wb = await readXlsxToSheets(await excelFile.blob.arrayBuffer());
+    expect(wb.sheetNames).toContain('Cleaned Data');
+    expect(wb.sheetNames).toContain('Report Summary');
+    expect(wb.sheetNames).toContain('Column Statistics');
+    expect(wb.sheetNames).toContain('Trend Analysis');
+    expect(wb.sheetNames).toContain('Key Insights');
 
     const pdfFile = generatePdfFile(SAMPLE_PAYLOAD);
     expect(pdfFile.fileName).toBe('customer-leads-q4-cleaned.pdf');

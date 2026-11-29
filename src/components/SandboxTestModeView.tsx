@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import * as XLSX from 'xlsx';
+import { buildXlsxArrayBuffer, readXlsxToSheets } from '../utils/excelWorkbook';
 import {
   AlertTriangle,
   Check,
@@ -51,18 +51,15 @@ PRIYA DAS,priya@example.com,091234-56789,"44 BANDRA WEST, MUMBAI 400050",mumbai,
 ,anita@example.com,9988776655,,Delhi,110001
 suman  roy,suman.roy@company.in,9830011223,"78 salt lake sector 5, kolkata 700091",kolkata,700091`;
 
-function parseWorkbookToDataset(buffer: ArrayBuffer, fileName: string): TestDataset {
-  const wb = XLSX.read(buffer, { type: 'array' });
-  const firstSheetName = wb.SheetNames[0];
+async function parseWorkbookToDataset(buffer: ArrayBuffer, fileName: string): Promise<TestDataset> {
+  const parsed = await readXlsxToSheets(buffer, 20);
+  const firstSheetName = parsed.sheetNames[0];
   if (!firstSheetName) {
     throw new Error('This Excel workbook does not contain any readable worksheets.');
   }
-  const sheet = wb.Sheets[firstSheetName];
-  const rawMatrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-    header: 1,
-    defval: '',
-    blankrows: false,
-  });
+  const rawMatrix = (parsed.sheets[firstSheetName] || []).filter(
+    (row) => Array.isArray(row) && row.some((cell) => String(cell ?? '').trim() !== '')
+  );
 
   if (rawMatrix.length < 2) {
     throw new Error('Excel sheet must contain a header row and at least 1 data row.');
@@ -240,7 +237,7 @@ export function SandboxTestModeView({ user }: SandboxTestModeViewProps) {
         });
       } else {
         const arrayBuf = await file.arrayBuffer();
-        const parsed = parseWorkbookToDataset(arrayBuf, file.name);
+        const parsed = await parseWorkbookToDataset(arrayBuf, file.name);
         initializeDataset(parsed);
       }
     } catch (err) {
@@ -261,14 +258,24 @@ export function SandboxTestModeView({ user }: SandboxTestModeViewProps) {
     });
   };
 
-  const handleLoadSampleExcel = () => {
-    const parsed = parseTabularTextPreview(SAMPLE_TEST_CSV);
-    const ws = XLSX.utils.json_to_sheet(parsed.rows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'TestLeads');
-    const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
-    const loaded = parseWorkbookToDataset(buf, 'sample_customer_leads.xlsx');
-    initializeDataset(loaded);
+  const handleLoadSampleExcel = async () => {
+    try {
+      const parsed = parseTabularTextPreview(SAMPLE_TEST_CSV);
+      const buf = await buildXlsxArrayBuffer([
+        {
+          name: 'TestLeads',
+          columns: parsed.columns,
+          rows: parsed.rows,
+        },
+      ]);
+      const loaded = await parseWorkbookToDataset(buf, 'sample_customer_leads.xlsx');
+      initializeDataset(loaded);
+    } catch (err) {
+      setStatusNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to build sample Excel workbook.',
+      });
+    }
   };
 
   const toggleDuplicateRow = (idx: number) => {

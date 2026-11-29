@@ -1,8 +1,7 @@
 import { apiClient } from '../api/client';
 import {
-  DEFAULT_ADMIN_PLANS,
+  DEFAULT_PUBLIC_PLANS,
   PLAN_ORDER,
-  toPublicPlanConfig,
   type AdminDashboardSnapshot,
   type AdminPlanConfig,
   type PublicPlanConfig,
@@ -21,8 +20,19 @@ export interface CheckoutSessionResponse {
   planId: SaasPlanId;
 }
 
+export interface ExportAuthorizationResponse {
+  allowed: boolean;
+  format: string;
+  planId: SaasPlanId;
+  planName: string;
+  allowPdfDocxExport: boolean;
+}
+
 export function getFallbackPublicPlans(): PublicPlanConfig[] {
-  return PLAN_ORDER.map((id) => toPublicPlanConfig(DEFAULT_ADMIN_PLANS[id]));
+  return PLAN_ORDER.map((id) => ({
+    ...DEFAULT_PUBLIC_PLANS[id],
+    features: [...DEFAULT_PUBLIC_PLANS[id].features],
+  }));
 }
 
 /**
@@ -80,6 +90,19 @@ export async function cancelActiveSubscription(): Promise<UserBillingSnapshot> {
   return apiClient.post<UserBillingSnapshot>(
     '/api/billing/subscription/cancel',
     {},
+    { maxRetries: 0 }
+  );
+}
+
+/**
+ * Verifies export format entitlements authoritatively on the server (e.g. paid-only PDF/DOCX).
+ */
+export async function authorizeExportFormat(
+  format: 'pdf' | 'docx' | 'xlsx' | 'csv' | 'json' | 'zip'
+): Promise<ExportAuthorizationResponse> {
+  return apiClient.post<ExportAuthorizationResponse>(
+    '/api/billing/authorize-export',
+    { format },
     { maxRetries: 0 }
   );
 }

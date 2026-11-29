@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { SaasEnforcementError, SaasStore } from './saasStore.ts';
+import { DEFAULT_ADMIN_PLANS } from './adminPlanDefaults.ts';
 import {
-  DEFAULT_ADMIN_PLANS,
   getKolkataDateKey,
   PLAN_ORDER,
 } from '../src/shared/saasPlans.ts';
@@ -82,7 +82,7 @@ describe('Data Clean AI — Full 5-Plan SaaS Engine, Daily IST Reset, Token Acco
 
   it('enforces 2 files/day on ALL 4 paid plans and resets at 12:00 AM Asia/Kolkata without carry-forward', async () => {
     const store = new SaasStore(null);
-    const admin = { uid: 'admin_1', email: 'bipashhansda91@gmail.com' };
+    const admin = { uid: 'admin_1', email: 'bipashhansda91@gmail.com', emailVerified: true };
     const paidPlanIds = PLAN_ORDER.filter((id) => id !== 'free');
 
     // 23:50 IST on 2026-11-26 -> 18:20 UTC
@@ -143,7 +143,7 @@ describe('Data Clean AI — Full 5-Plan SaaS Engine, Daily IST Reset, Token Acco
 
   it('prevents concurrent file processing requests from bypassing the 2-file daily limit', async () => {
     const store = new SaasStore(null);
-    const admin = { uid: 'admin_1', email: 'bipashhansda91@gmail.com' };
+    const admin = { uid: 'admin_1', email: 'bipashhansda91@gmail.com', emailVerified: true };
     const user = { uid: 'u_race', email: 'race@example.com' };
     const now = new Date('2026-11-26T10:00:00Z');
 
@@ -291,7 +291,7 @@ describe('Data Clean AI — Full 5-Plan SaaS Engine, Daily IST Reset, Token Acco
 
   it('triggers 80% warning, 95% critical, and 100% hard-stop AI Cost Budget Protection while keeping costs Admin-only', async () => {
     const store = new SaasStore(null);
-    const admin = { uid: 'admin_1', email: 'bipashhansda91@gmail.com' };
+    const admin = { uid: 'admin_1', email: 'bipashhansda91@gmail.com', emailVerified: true };
     const user = { uid: 'u_budget', email: 'smalluser@example.com' };
     const now = new Date('2026-11-26T10:00:00Z');
 
@@ -393,5 +393,90 @@ describe('Data Clean AI — Full 5-Plan SaaS Engine, Daily IST Reset, Token Acco
     const resumedRes = await store.reserveAiExecution(user, { model: 'gemini-4-hydrogen' }, now);
     expect(resumedRes.planId).toBe('small');
     store.releaseAiReservation(resumedRes.reservationId);
+  });
+
+  it('requires verified email for admin privileges and auto-bootstrap (Audit Fix 3.3)', async () => {
+    const store = new SaasStore(null);
+    const unverifiedAdmin = {
+      uid: 'admin_unverified',
+      email: 'bipashhansda91@gmail.com',
+      emailVerified: false,
+    };
+    const omittedFlagAdmin = {
+      uid: 'admin_omitted',
+      email: 'bipashhansda91@gmail.com',
+    };
+    const verifiedAdmin = {
+      uid: 'admin_verified',
+      email: 'bipashhansda91@gmail.com',
+      emailVerified: true,
+    };
+
+    expect(store.isAdminUser(unverifiedAdmin)).toBe(false);
+    expect(store.isAdminUser(omittedFlagAdmin)).toBe(false);
+    expect(store.isAdminUser(verifiedAdmin)).toBe(true);
+
+    const unverifiedSnap = await store.getUserBillingSnapshot(unverifiedAdmin);
+    expect(unverifiedSnap.role).toBe('user');
+    expect(store.isAdminUser(unverifiedAdmin)).toBe(false);
+
+    const verifiedSnap = await store.getUserBillingSnapshot(verifiedAdmin);
+    expect(verifiedSnap.role).toBe('admin');
+    expect(store.isAdminUser(verifiedAdmin)).toBe(true);
+  });
+
+  it('enforces paid-only PDF and DOCX exports on the server across plans (Audit Fix 3.4)', async () => {
+    const store = new SaasStore(null);
+    const admin = { uid: 'admin_1', email: 'bipashhansda91@gmail.com', emailVerified: true };
+    const freeUser = { uid: 'u_exp_free', email: 'free@example.com', emailVerified: true };
+    const smallUser = { uid: 'u_exp_small', email: 'small@example.com', emailVerified: true };
+    const mediumUser = { uid: 'u_exp_medium', email: 'medium@example.com', emailVerified: true };
+    const now = new Date('2026-11-26T10:00:00Z');
+
+    await store.getUserBillingSnapshot(freeUser, now);
+    await store.getUserBillingSnapshot(smallUser, now);
+    await store.getUserBillingSnapshot(mediumUser, now);
+    await store.adminManageUserSubscription(admin, smallUser.uid, { planId: 'small', status: 'active' }, now);
+    await store.adminManageUserSubscription(admin, mediumUser.uid, { planId: 'medium', status: 'active' }, now);
+
+    // Free user: PDF & DOCX blocked, CSV/XLSX/JSON allowed, ZIP strips PDF/DOCX
+    await expect(store.authorizeExportFormat(freeUser, 'pdf', now)).rejects.toMatchObject({
+      status: 403,
+      code: 'EXPORT_PLAN_REQUIRED',
+    });
+    await expect(store.authorizeExportFormat(freeUser, 'docx', now)).rejects.toMatchObject({
+      status: 403,
+      code: 'EXPORT_PLAN_REQUIRED',
+    });
+    expect((await store.authorizeExportFormat(freeUser, 'csv', now)).allowed).toBe(true);
+    expect((await store.authorizeExportFormat(freeUser, 'xlsx', now)).allowed).toBe(true);
+    const freeZip = await store.authorizeExportFormat(freeUser, 'zip', now);
+    expect(freeZip.allowed).toBe(true);
+    expect(freeZip.allowPdfDocxExport).toBe(false);
+
+    // Small user ($99/mo): PDF & DOCX still blocked (plan allowPdfDocxExport is false)
+    await expect(store.authorizeExportFormat(smallUser, 'pdf', now)).rejects.toMatchObject({
+      status: 403,
+      code: 'EXPORT_PLAN_REQUIRED',
+    });
+
+    // Medium user ($299/mo active): PDF, DOCX, and full ZIP allowed
+    const medPdf = await store.authorizeExportFormat(mediumUser, 'pdf', now);
+    expect(medPdf.allowed).toBe(true);
+    expect(medPdf.allowPdfDocxExport).toBe(true);
+    const medDocx = await store.authorizeExportFormat(mediumUser, 'docx', now);
+    expect(medDocx.allowed).toBe(true);
+
+    // Past-due Medium user: PDF blocked until billing is active
+    await store.adminManageUserSubscription(admin, mediumUser.uid, { planId: 'medium', status: 'past_due' }, now);
+    await expect(store.authorizeExportFormat(mediumUser, 'pdf', now)).rejects.toMatchObject({
+      status: 403,
+      code: 'EXPORT_PLAN_REQUIRED',
+    });
+
+    // Verified Admin: PDF & DOCX allowed
+    const adminPdf = await store.authorizeExportFormat(admin, 'pdf', now);
+    expect(adminPdf.allowed).toBe(true);
+    expect(adminPdf.allowPdfDocxExport).toBe(true);
   });
 });

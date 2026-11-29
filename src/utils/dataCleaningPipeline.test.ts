@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import * as XLSX from 'xlsx';
+import {
+  buildXlsxArrayBuffer,
+  matrixToCsvText,
+  readXlsxToSheets,
+} from './excelWorkbook';
 import {
   analyzeDatasetQuality,
   computeSideBySideDiff,
@@ -49,30 +53,42 @@ const SAMPLE_MESSY_ROWS: Record<string, string>[] = [
 ];
 
 describe('End-to-End Data Cleaning Pipeline (Excel & CSV Upload -> Clean -> Diff -> Undo -> Export)', () => {
-  it('1. Uploads & validates real Excel (.xlsx) and CSV files with accurate row/column parsing', () => {
-    // Build a real .xlsx binary buffer in memory
-    const ws = XLSX.utils.json_to_sheet(SAMPLE_MESSY_ROWS);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Customers');
-    const xlsxBuffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+  it('1. Uploads & validates real Excel (.xlsx) and CSV files with accurate row/column parsing', async () => {
+    const columns = ['Full Name', 'Email', 'Phone', 'Address', 'City', 'PIN Code'];
+    // Build a real .xlsx binary buffer in memory via ExcelJS
+    const xlsxArrayBuf = await buildXlsxArrayBuffer([
+      {
+        name: 'Customers',
+        columns,
+        rows: SAMPLE_MESSY_ROWS,
+      },
+    ]);
+    const xlsxBuffer = Buffer.from(xlsxArrayBuf);
 
     // Validate Excel ZIP/OOXML magic bytes
     expect(validateFileSignature(xlsxBuffer, '.xlsx').valid).toBe(true);
 
-    // Parse Excel buffer back using the same SheetJS pipeline as server.ts
-    const parsedWb = XLSX.read(xlsxBuffer, { type: 'buffer' });
-    const parsedSheet = parsedWb.Sheets[parsedWb.SheetNames[0]];
-    const excelRows = XLSX.utils.sheet_to_json<Record<string, string>>(parsedSheet, { defval: '' });
+    // Parse Excel buffer back using the same ExcelJS pipeline as server.ts
+    const parsedWb = await readXlsxToSheets(xlsxBuffer);
+    const parsedMatrix = parsedWb.sheets[parsedWb.sheetNames[0]];
+    expect(parsedMatrix).toHaveLength(5); // header + 4 rows
+    const excelRows = parsedMatrix.slice(1).map((row) => {
+      const rec: Record<string, string> = {};
+      columns.forEach((col, idx) => {
+        rec[col] = String(row[idx] ?? '');
+      });
+      return rec;
+    });
     expect(excelRows).toHaveLength(4);
     expect(excelRows[0]['Full Name']).toBe('  rahul   hansda ');
 
     // Also test CSV upload + signature validation + parsing
-    const csvText = XLSX.utils.sheet_to_csv(ws);
+    const csvText = matrixToCsvText(parsedMatrix);
     const csvBuffer = Buffer.from(csvText, 'utf-8');
     expect(validateFileSignature(csvBuffer, '.csv').valid).toBe(true);
 
     const parsedCsv = parseTabularTextPreview(csvText);
-    expect(parsedCsv.columns).toEqual(['Full Name', 'Email', 'Phone', 'Address', 'City', 'PIN Code']);
+    expect(parsedCsv.columns).toEqual(columns);
     expect(parsedCsv.rows).toHaveLength(4);
     expect(parsedCsv.rows[2]['PIN Code']).toBe('PIN - 400050');
   });
@@ -180,16 +196,21 @@ describe('End-to-End Data Cleaning Pipeline (Excel & CSV Upload -> Clean -> Diff
       issuesFixedCount: 1 + missingSuggestions.length + standardized.changes.length,
     };
 
-    const excelExport = generateExcelFile(payload);
+    const excelExport = await generateExcelFile(payload);
     expect(excelExport.fileName).toBe('customer-cleanup-test-cleaned.xlsx');
     const exportedXlsxBytes = new Uint8Array(await excelExport.blob.arrayBuffer());
     expect(validateFileSignature(exportedXlsxBytes, '.xlsx').valid).toBe(true);
 
-    const reopenedWb = XLSX.read(exportedXlsxBytes, { type: 'array' });
-    const reopenedRows = XLSX.utils.sheet_to_json<Record<string, string>>(
-      reopenedWb.Sheets[reopenedWb.SheetNames[0]],
-      { defval: '' }
-    );
+    const reopenedWb = await readXlsxToSheets(exportedXlsxBytes);
+    const reopenedMatrix = reopenedWb.sheets[reopenedWb.sheetNames[0]];
+    const reopenedHeaders = reopenedMatrix[0].map((c) => String(c ?? ''));
+    const reopenedRows = reopenedMatrix.slice(1).map((row) => {
+      const rec: Record<string, string> = {};
+      reopenedHeaders.forEach((col, idx) => {
+        rec[col] = String(row[idx] ?? '');
+      });
+      return rec;
+    });
     expect(reopenedRows).toHaveLength(3);
     expect(reopenedRows[0]['Full Name']).toBe('Rahul Hansda');
     expect(reopenedRows[0]['PIN Code']).toBe('700016');

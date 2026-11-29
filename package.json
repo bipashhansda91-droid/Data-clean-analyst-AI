@@ -20,6 +20,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "docx": "^9.16.0",
     "dotenv": "^17.2.3",
+    "exceljs": "^4.4.0",
     "express": "^4.21.2",
     "firebase": "^13.4.0",
     "jose": "^6.2.18",
@@ -34,8 +35,7 @@
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "vite": "^8.3.0",
-    "vitest": "^5.1.1",
-    "xlsx": "^0.18.5"
+    "vitest": "^5.1.1"
   },
   "devDependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
