@@ -18,9 +18,9 @@ export interface PublicPlanConfig {
   monthlyPriceUsd: number;
   monthlyInputTokens: number;
   monthlyOutputTokens: number;
-  /** Paid plans use dailyFileLimit (2/day, no monthly file limit). Free plan uses null here and monthlyFileLimit = 3. */
+  /** Paid plans use dailyFileLimit (2/day, no monthly file limit). Free plan uses null here and total free limit = 3. */
   dailyFileLimit: number | null;
-  /** Only Free plan uses monthlyFileLimit (3/month). Paid plans have null (no monthly file limit). */
+  /** Only Free plan uses this field as a total one-time file limit (3 files total, not per month). Paid plans have null. */
   monthlyFileLimit: number | null;
   isPopular: boolean;
   features: string[];
@@ -226,7 +226,7 @@ export interface UserBillingSnapshot {
   dailyFilesRemaining: number | null;
   dailyResetTimezone: 'Asia/Kolkata';
   nextDailyResetAt: string;
-  /** Free users: monthly allowance (3/month). Paid users: null (no monthly file limit). */
+  /** Free users: total one-time file allowance (3 files total, does not reset monthly). Paid users: null. */
   monthlyFilesLimit: number | null;
   monthlyFilesUsed: number;
   monthlyFilesRemaining: number | null;

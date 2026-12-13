@@ -2,35 +2,26 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import {
-  AlertCircle,
   ArrowRight,
   BarChart3,
-  CheckCircle2,
   CreditCard,
   Crown,
   Download,
-  FileSpreadsheet,
-  FileText,
   FlaskConical,
   FolderKanban,
   Gift,
   HelpCircle,
   Home,
-  Layers,
   LifeBuoy,
   Loader2,
   LogOut,
   Menu,
   MessageSquare,
-  Pencil,
   Plus,
-  RotateCcw,
   Search,
   Shield,
   Sparkles,
-  Star,
   Trash2,
-  UploadCloud,
   User as UserIcon,
   Wand2,
   X,
@@ -45,16 +36,14 @@ import {
   updateProjectWorkspace,
 } from './services/firestoreService';
 import { logoutUser } from './services/authService';
-import {
-  getWorkflowMeta,
-  resolveProjectWorkflow,
-  WORKFLOW_OPTIONS,
-  type WorkflowKind,
-} from './utils/workflowTypes';
+import type { WorkflowKind } from './utils/workflowTypes';
 import { BrandLogo } from './components/BrandLogo';
 import { AuthScreen } from './components/AuthScreen';
 import { NewProjectModal } from './components/NewProjectModal';
 import { ProjectWorkspace, type ProjectWorkspaceBridge } from './components/ProjectWorkspace';
+import { DashboardHomeView } from './components/DashboardHomeView';
+import { ProjectsDirectoryView } from './components/ProjectsDirectoryView';
+import { ClearDataHubView, ClearDataProjectSwitcher } from './components/ClearDataHubView';
 import { StatisticsView } from './components/StatisticsView';
 import { ExportCenterView } from './components/ExportCenterView';
 import { SettingsView } from './components/SettingsView';
@@ -63,7 +52,6 @@ import { PricingView } from './components/PricingView';
 import { AdminDashboard } from './components/AdminDashboard';
 import { SupportChatbot } from './components/SupportChatbot';
 import { SandboxTestModeView } from './components/SandboxTestModeView';
-import { UserUsagePanel } from './components/UserUsagePanel';
 import {
   PolicyFooter,
   PolicyPagesView,
@@ -77,7 +65,6 @@ import {
 } from './shared/saasPlans';
 import type { SupportActiveDataset } from './services/supportService';
 import { ApiErrorCategory, onApiError } from './api/client';
-import dashboardHeroImg from './assets/images/dashboard_ai_hero_1795284657618.jpg';
 import type { DataProject, ReferralRecord, UserProfile } from './types';
 
 type AppView =
@@ -182,7 +169,6 @@ export default function App() {
   const [recentAppError, setRecentAppError] = useState('');
   const [activeDataset, setActiveDataset] = useState<SupportActiveDataset | null>(null);
   const [reopeningProjectId, setReopeningProjectId] = useState<string | null>(null);
-  const [heroImgError, setHeroImgError] = useState(false);
 
   const workspaceBridgeRef = useRef<ProjectWorkspaceBridge | null>(null);
   const reopenLockRef = useRef(false);
@@ -490,16 +476,6 @@ export default function App() {
 
   const completedProjectsCount = useMemo(
     () => projects.filter((p) => p.status === 'completed').length,
-    [projects]
-  );
-
-  const cleanModeProjectsCount = useMemo(
-    () => projects.filter((p) => p.mode === 'clean').length,
-    [projects]
-  );
-
-  const extractModeProjectsCount = useMemo(
-    () => projects.filter((p) => p.mode === 'extract').length,
     [projects]
   );
 
@@ -889,8 +865,6 @@ export default function App() {
     activeDatasetColumns: activeDataset?.columns,
   };
 
-  const recentDashboardProjects = projects.slice(0, 4);
-
   const mobileTabs = [
     {
       id: 'dashboard',
@@ -930,10 +904,10 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#eef4ff] text-slate-900 flex flex-col lg:flex-row">
-      {/* Deep Navy-Indigo Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-gradient-to-b from-[#071538] via-[#0c1f52] to-[#06112e] text-white border-r border-indigo-950/60 shadow-xl shadow-indigo-950/15">
-        <div className="h-16 px-4 flex items-center border-b border-white/10">
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col lg:flex-row">
+      {/* Executive Slate Desktop Sidebar */}
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-[#0F172A] text-white border-r border-slate-800">
+        <div className="h-16 px-4 flex items-center border-b border-slate-800">
           <button
             type="button"
             onClick={() => navigateTo('dashboard')}
@@ -943,7 +917,7 @@ export default function App() {
           </button>
         </div>
 
-        <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto" aria-label="Primary navigation">
+        <nav className="flex-1 px-3 py-3 space-y-0.5 overflow-y-auto" aria-label="Primary navigation">
           {primarySidebarItems.map((item) => {
             const Icon = item.icon;
             return (
@@ -951,10 +925,10 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={item.onClick}
-                className={`w-full min-h-[40px] px-3.5 py-2 text-sm font-medium rounded-xl flex items-center gap-3 transition-all whitespace-nowrap cursor-pointer ${
+                className={`w-full min-h-[38px] px-3 py-2 text-sm font-medium rounded-lg flex items-center gap-3 transition-colors whitespace-nowrap cursor-pointer ${
                   item.isActive
-                    ? 'bg-gradient-to-r from-blue-600 via-blue-500 to-indigo-500 text-white shadow-md shadow-blue-950/40'
-                    : 'text-blue-100/80 hover:bg-white/10 hover:text-white'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
@@ -963,7 +937,7 @@ export default function App() {
             );
           })}
 
-          <div className="pt-2.5 mt-2.5 border-t border-white/10 space-y-1">
+          <div className="pt-3 mt-3 border-t border-slate-800 space-y-0.5">
             {utilitySidebarItems.map((item) => {
               const Icon = item.icon;
               return (
@@ -971,10 +945,10 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={item.onClick}
-                  className={`w-full min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-xl flex items-center gap-3 transition-all whitespace-nowrap cursor-pointer ${
+                  className={`w-full min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-lg flex items-center gap-3 transition-colors whitespace-nowrap cursor-pointer ${
                     item.isActive
-                      ? 'bg-gradient-to-r from-blue-600 to-violet-600 text-white shadow-sm'
-                      : 'text-blue-200/75 hover:bg-white/10 hover:text-white'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:bg-slate-800/80 hover:text-white'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
@@ -985,31 +959,26 @@ export default function App() {
           </div>
         </nav>
 
-        {/* Sidebar Upgrade to Pro Card & Live Credits */}
-        <div className="p-3.5 border-t border-white/10 space-y-3 bg-[#050f29]/70">
+        {/* Sidebar Plan & Live Quota Summary */}
+        <div className="p-3.5 border-t border-slate-800 space-y-3 bg-slate-950/50">
           <button
             type="button"
             onClick={() => navigateTo('pricing')}
-            className="w-full text-left p-3.5 rounded-2xl bg-gradient-to-br from-[#3b47e6] via-[#5b3ff2] to-[#7c3aed] hover:brightness-110 transition-all shadow-md shadow-indigo-950/40 border border-white/15 cursor-pointer"
+            className="w-full text-left p-3 rounded-xl bg-slate-800/80 hover:bg-slate-800 transition-colors border border-slate-700/80 cursor-pointer"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-                <Crown className="w-4 h-4 text-amber-300" />
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
+                <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>{effectivePlanId === 'free' ? 'Upgrade Plan' : `${planLabel} Plan`}</span>
               </span>
-              <span className="text-[11px] font-mono tabular-nums text-indigo-100 font-semibold">
-                {billing
-                  ? billing.isPaidPlan
-                    ? `Daily Files: ${billing.dailyFilesUsed}/${billing.dailyFilesLimit ?? 2}`
-                    : `Monthly Files: ${billing.monthlyFilesUsed}/${billing.monthlyFilesLimit ?? 3}`
-                  : `${profile.credits} credits`}
-              </span>
+              <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             </div>
-            <p className="mt-2.5 text-sm font-bold text-white leading-tight">
-              {effectivePlanId === 'free' ? 'Upgrade Plan' : `${planLabel} Plan`}
-            </p>
-            <p className="mt-0.5 text-[11px] text-indigo-100/90 inline-flex items-center gap-1">
-              <span>{effectivePlanId === 'free' ? 'Unlock higher token limits' : 'Manage subscription'}</span>
-              <ArrowRight className="w-3 h-3" />
+            <p className="mt-1.5 text-[11px] font-mono tabular-nums text-slate-300">
+              {billing
+                ? billing.isPaidPlan
+                  ? `Daily Files: ${billing.dailyFilesUsed}/${billing.dailyFilesLimit ?? 2}`
+                  : `Files: ${billing.monthlyFilesUsed}/${billing.monthlyFilesLimit ?? 3} total`
+                : `${profile.credits} credits available`}
             </p>
           </button>
 
@@ -1020,14 +989,14 @@ export default function App() {
               className="min-w-0 text-left hover:opacity-90 cursor-pointer"
             >
               <p className="text-xs font-semibold text-white truncate">{profile.displayName}</p>
-              <p className="text-[11px] text-blue-200/70 truncate">{profile.email}</p>
+              <p className="text-[11px] text-slate-400 truncate">{profile.email}</p>
             </button>
             <button
               type="button"
               onClick={() => void handleSignOut()}
               aria-label="Sign out"
               title="Sign out"
-              className="p-2 text-blue-200/70 hover:text-white rounded-lg hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
+              className="p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -1035,26 +1004,26 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Mobile Drawer Overlay (Deep Navy-Indigo Sidebar) */}
+      {/* Mobile Drawer Overlay */}
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
             className="fixed inset-0 bg-slate-950/60"
             onClick={() => setMobileNavOpen(false)}
           />
-          <div className="relative w-72 max-w-[85vw] bg-gradient-to-b from-[#071538] via-[#0c1f52] to-[#06112e] text-white h-full flex flex-col border-r border-indigo-950/60 z-10">
-            <div className="h-14 px-4 flex items-center justify-between border-b border-white/10">
+          <div className="relative w-72 max-w-[85vw] bg-[#0F172A] text-white h-full flex flex-col border-r border-slate-800 z-10">
+            <div className="h-14 px-4 flex items-center justify-between border-b border-slate-800">
               <BrandLogo variant="dark" size="sm" />
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(false)}
                 aria-label="Close navigation"
-                className="p-2 text-blue-100 hover:text-white rounded-lg hover:bg-white/10 cursor-pointer"
+                className="p-2 text-slate-300 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+            <nav className="flex-1 p-3 space-y-0.5 overflow-y-auto">
               {[...primarySidebarItems, ...utilitySidebarItems].map((item) => {
                 const Icon = item.icon;
                 return (
@@ -1062,10 +1031,10 @@ export default function App() {
                     key={`drawer-${item.id}`}
                     type="button"
                     onClick={item.onClick}
-                    className={`w-full min-h-[44px] px-3.5 py-2.5 text-sm font-medium rounded-xl flex items-center gap-3 cursor-pointer ${
+                    className={`w-full min-h-[42px] px-3 py-2 text-sm font-medium rounded-lg flex items-center gap-3 cursor-pointer ${
                       item.isActive
-                        ? 'bg-gradient-to-r from-blue-600 to-indigo-500 text-white shadow-sm'
-                        : 'text-blue-100/85 hover:bg-white/10 hover:text-white'
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                     }`}
                   >
                     <Icon className="w-4 h-4 shrink-0" />
@@ -1074,19 +1043,19 @@ export default function App() {
                 );
               })}
             </nav>
-            <div className="p-4 border-t border-white/10 space-y-3 bg-[#050f29]/70">
-              <div className="text-xs text-blue-200 flex items-center justify-between">
+            <div className="p-4 border-t border-slate-800 space-y-3 bg-slate-950/50">
+              <div className="text-xs text-slate-300 flex items-center justify-between">
                 <span>Available Credits</span>
-                <span className="font-mono font-bold tabular-nums text-white">
+                <span className="font-mono font-semibold tabular-nums text-white">
                   {profile.credits}
                 </span>
               </div>
-              <div className="flex items-center justify-between pt-2 border-t border-white/10">
-                <span className="text-xs text-blue-200/80 truncate pr-2">{profile.email}</span>
+              <div className="flex items-center justify-between pt-2 border-t border-slate-800">
+                <span className="text-xs text-slate-400 truncate pr-2">{profile.email}</span>
                 <button
                   type="button"
                   onClick={() => void handleSignOut()}
-                  className="text-xs font-semibold text-rose-300 hover:underline whitespace-nowrap cursor-pointer"
+                  className="text-xs font-medium text-rose-400 hover:underline whitespace-nowrap cursor-pointer"
                 >
                   Sign Out
                 </button>
@@ -1098,14 +1067,14 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        {/* Clean White Top Header with Live Project Search */}
-        <header className="sticky top-0 z-30 h-14 lg:h-16 bg-white/95 backdrop-blur-xs border-b border-indigo-100 px-4 sm:px-8 flex items-center justify-between gap-3">
+        {/* Crisp White Top Header Bar */}
+        <header className="sticky top-0 z-30 h-14 lg:h-16 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-indigo-700 rounded-lg cursor-pointer shrink-0"
+              className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-lg cursor-pointer shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
@@ -1119,7 +1088,7 @@ export default function App() {
               }}
               className="hidden md:flex items-center relative max-w-sm w-full"
             >
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
                 value={projectSearch}
@@ -1131,37 +1100,37 @@ export default function App() {
                 }}
                 aria-label="Search projects"
                 placeholder="Search projects..."
-                className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-[#f4f7fe] border border-indigo-100 rounded-xl text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-indigo-500 focus:outline-none transition-colors"
+                className="w-full pl-9 pr-3 py-1.5 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-blue-500 focus:outline-none transition-colors"
               />
             </form>
 
-            <p className="md:hidden text-sm font-bold text-slate-800 truncate">{breadcrumbTitle}</p>
+            <p className="md:hidden text-sm font-semibold text-slate-900 truncate">{breadcrumbTitle}</p>
           </div>
 
-          <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
             <button
               type="button"
               onClick={() => navigateTo('settings')}
-              className="hidden sm:inline-flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl hover:bg-indigo-50/70 transition-colors cursor-pointer"
+              className="hidden sm:inline-flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
               title="Account & Workspace Settings"
             >
               {firebaseUser.photoURL ? (
                 <img
                   src={firebaseUser.photoURL}
                   alt={profile.displayName}
-                  className="w-8 h-8 rounded-full object-cover border border-indigo-200 shrink-0"
+                  className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0"
                   referrerPolicy="no-referrer"
                 />
               ) : (
-                <span className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-600 to-violet-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                <span className="w-8 h-8 rounded-full bg-slate-900 text-white text-xs font-semibold flex items-center justify-center shrink-0">
                   {initials}
                 </span>
               )}
               <span className="text-left hidden md:block">
-                <span className="block text-xs font-bold text-slate-900 leading-tight max-w-[140px] truncate">
+                <span className="block text-xs font-semibold text-slate-900 leading-tight max-w-[140px] truncate">
                   {profile.displayName}
                 </span>
-                <span className="block text-[11px] font-mono tabular-nums text-indigo-700 leading-tight">
+                <span className="block text-[11px] font-mono tabular-nums text-slate-500 leading-tight">
                   {profile.credits} credits · {planLabel}
                 </span>
               </span>
@@ -1170,7 +1139,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => openStartProject('clean')}
-              className="min-h-[38px] px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 hover:from-blue-700 hover:via-indigo-700 hover:to-violet-700 rounded-xl shadow-xs shadow-indigo-600/20 transition-all inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[36px] px-3.5 py-1.5 text-xs sm:text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4 shrink-0" />
               <span>Start Project</span>
@@ -1213,915 +1182,98 @@ export default function App() {
 
           {/* ==================== DASHBOARD VIEW ==================== */}
           {activeView === 'dashboard' && (
-            <div className="space-y-6">
-              {/* Blue-Purple Welcome Hero Banner with AI Illustration */}
-              <div className="relative rounded-2xl overflow-hidden bg-gradient-to-r from-[#1d39b8] via-[#3751e0] to-[#7c3aed] text-white shadow-lg shadow-indigo-900/15">
-                <div className="grid grid-cols-1 lg:grid-cols-12 items-center">
-                  <div className="lg:col-span-7 p-6 sm:p-8 relative z-10">
-                    <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight leading-tight">
-                      Welcome back, {firstName}!
-                    </h1>
-                    <p className="mt-2 text-sm sm:text-base text-blue-100 max-w-lg leading-relaxed">
-                      Clean your data, analyze it with AI, and export verified spreadsheets and reports in minutes.
-                    </p>
-                    <div className="mt-5 flex flex-wrap items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() => openStartProject('clean')}
-                        className="min-h-[42px] px-5 py-2.5 text-xs sm:text-sm font-bold text-indigo-700 bg-white hover:bg-blue-50 rounded-xl shadow-sm transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
-                      >
-                        <span>Start Project</span>
-                        <ArrowRight className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => navigateTo('sandbox')}
-                        className="min-h-[42px] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
-                      >
-                        <FlaskConical className="w-4 h-4 text-sky-200" />
-                        <span>Free Test Mode</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="hidden lg:block lg:col-span-5 h-full relative min-h-[210px]">
-                    {!heroImgError ? (
-                      <img
-                        src={dashboardHeroImg}
-                        alt="Data clean AI Analytics Assistant"
-                        onError={() => setHeroImgError(true)}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover object-right max-h-[235px]"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center p-8">
-                        <Sparkles className="w-16 h-16 text-sky-200/80" />
-                      </div>
-                    )}
-                    <div
-                      aria-hidden="true"
-                      className="absolute inset-y-0 left-0 w-16 bg-gradient-to-r from-[#3a4fe0] to-transparent pointer-events-none"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Dedicated 4-Workflow Start Project Launchpad */}
-              <div className="bg-white border border-indigo-100 rounded-2xl p-5 shadow-2xs space-y-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm sm:text-base font-bold text-slate-900">
-                      Start Project — Choose an AI Workflow
-                    </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Each workflow opens its dedicated workspace with preview, editing, and manual export.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => openStartProject('clean')}
-                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>All Workflows</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {WORKFLOW_OPTIONS.map((wf) => {
-                    const Icon =
-                      wf.id === 'entry'
-                        ? FileText
-                        : wf.id === 'analyst'
-                          ? BarChart3
-                          : wf.id === 'clean_analyst'
-                            ? Layers
-                            : FileSpreadsheet;
-                    return (
-                      <button
-                        key={wf.id}
-                        type="button"
-                        onClick={() => openStartProject(wf.id)}
-                        className="p-4 rounded-xl border border-indigo-100 hover:border-indigo-400 hover:bg-indigo-50/40 bg-slate-50/40 text-left transition-all flex flex-col justify-between gap-3 group cursor-pointer"
-                      >
-                        <div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className={`w-9 h-9 rounded-xl flex items-center justify-center ${wf.accentBg} ${wf.accentText}`}
-                            >
-                              <Icon className="w-4 h-4" />
-                            </span>
-                            <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-indigo-600 transition-colors" />
-                          </div>
-                          <p className="mt-3 text-sm font-bold text-slate-900">{wf.title}</p>
-                          <p className="mt-1 text-xs text-slate-500 leading-relaxed">
-                            {wf.tagline}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Zero-Credit Warning Banner */}
-              {profile.credits === 0 && (
-                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="flex items-start gap-3">
-                    <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-                    <div className="text-sm text-amber-900">
-                      <p className="font-semibold">You have 0 project credits available</p>
-                      <p className="mt-0.5 text-amber-800">
-                        Existing projects remain fully accessible for editing and export. Invite a colleague for +2 free credits or view Premium Plans.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => navigateTo('referrals')}
-                      className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap cursor-pointer"
-                    >
-                      Refer &amp; Earn +2
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigateTo('pricing')}
-                      className="px-3.5 py-2 text-xs font-semibold text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg whitespace-nowrap cursor-pointer"
-                    >
-                      View Plans
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* 4 KPI Stat Cards */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white border border-indigo-100 rounded-2xl p-5 shadow-2xs">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-                      <FolderKanban className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-medium text-slate-500">Total Projects</p>
-                      <p className="text-2xl font-extrabold font-mono tabular-nums text-slate-900">
-                        {projects.length}
-                      </p>
-                    </div>
-                  </div>
-                  <p className="mt-2 text-[11px] text-slate-500 tabular-nums">
-                    {profile.totalProjectsCreated} created lifetime
-                  </p>
-                </div>
-
-                <div className="bg-white border border-indigo-100 rounded-2xl p-5 shadow-2xs">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-                      <CheckCircle2 className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-medium text-slate-500">Completed</p>
-                      <p className="text-2xl font-extrabold font-mono tabular-nums text-slate-900">
-                        {completedProjectsCount}
-                      </p>
-                    </div>
-                  </div>
-                  <p className="mt-2 text-[11px] text-emerald-700 font-medium tabular-nums">
-                    {projects.length > 0
-                      ? `${Math.round((completedProjectsCount / projects.length) * 100)}% completion rate`
-                      : 'Ready for first project'}
-                  </p>
-                </div>
-
-                <div className="bg-white border border-indigo-100 rounded-2xl p-5 shadow-2xs">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-violet-50 text-violet-600 flex items-center justify-center shrink-0">
-                      <Sparkles className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-medium text-slate-500">Data Cleaned</p>
-                      <p className="text-2xl font-extrabold font-mono tabular-nums text-slate-900">
-                        {totalCleanedRows.toLocaleString()}
-                      </p>
-                    </div>
-                  </div>
-                  <p className="mt-2 text-[11px] text-indigo-700 font-medium tabular-nums">
-                    {totalIssuesFixed.toLocaleString()} issues fixed
-                  </p>
-                </div>
-
-                <div className="bg-white border border-indigo-100 rounded-2xl p-5 shadow-2xs">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-500 flex items-center justify-center shrink-0">
-                      <Star className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-medium text-slate-500">Available Credits</p>
-                      <p
-                        className={`text-2xl font-extrabold font-mono tabular-nums ${
-                          profile.credits === 0 ? 'text-amber-700' : 'text-indigo-700'
-                        }`}
-                      >
-                        {profile.credits}
-                      </p>
-                    </div>
-                  </div>
-                  <p className="mt-2 text-[11px] text-slate-500 tabular-nums">
-                    {planLabel} plan · +{profile.referralCount * 2} referral bonus
-                  </p>
-                </div>
-              </div>
-
-              {/* Live SaaS Subscription, Token Limits, Daily File Counter & Usage History */}
-              <UserUsagePanel
-                billing={billing}
-                loading={loadingBilling}
-                onRefresh={() => void refreshBillingSnapshot()}
-                onManageSubscription={() => navigateTo('pricing')}
-              />
-
-              {/* Project Overview Chart + Recent Activity */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-                {/* Project Overview SVG Chart (Real Firestore Project Data) */}
-                <div className="lg:col-span-7 bg-white border border-indigo-100 rounded-2xl p-5 sm:p-6 shadow-2xs flex flex-col justify-between">
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
-                    <div>
-                      <h2 className="text-base font-bold text-slate-900">Project Overview</h2>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Source rows vs. cleaned rows across your latest projects
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-4 text-xs font-medium text-slate-600">
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="w-2.5 h-2.5 rounded-full bg-blue-600" />
-                        <span>Source Rows</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="w-2.5 h-2.5 rounded-full bg-violet-600" />
-                        <span>Cleaned Data</span>
-                      </span>
-                    </div>
-                  </div>
-
-                  {overviewChartPoints.length === 0 ? (
-                    <div className="flex-1 flex flex-col items-center justify-center py-10 text-center">
-                      <BarChart3 className="w-9 h-9 text-indigo-300" />
-                      <p className="mt-3 text-sm font-bold text-slate-900">
-                        Your project activity chart will appear here
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500 max-w-sm">
-                        Upload your first CSV, Excel, or document dataset to visualize cleaned row trends in real time.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setShowNewProjectModal(true)}
-                        className="mt-4 min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-700 hover:to-violet-700 rounded-xl cursor-pointer"
-                      >
-                        Upload First Dataset (-1 Credit)
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="mt-4">
-                      <svg
-                        viewBox="0 0 420 160"
-                        className="w-full h-48"
-                        role="img"
-                        aria-label="Project overview row count trend chart"
-                      >
-                        <defs>
-                          <linearGradient id="overviewAreaBlue" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.22" />
-                            <stop offset="100%" stopColor="#3b82f6" stopOpacity="0.01" />
-                          </linearGradient>
-                        </defs>
-
-                        {[28, 62, 95, 128].map((y) => (
-                          <line
-                            key={y}
-                            x1="20"
-                            y1={y}
-                            x2="400"
-                            y2={y}
-                            stroke="#e2e8f0"
-                            strokeDasharray="3 3"
-                          />
-                        ))}
-
-                        {overviewChartPoints.length > 1 && (
-                          <>
-                            <polygon
-                              points={`${overviewChartPoints[0].x},128 ${overviewChartPoints
-                                .map((pt) => `${pt.x},${pt.rawY}`)
-                                .join(' ')} ${overviewChartPoints[overviewChartPoints.length - 1].x},128`}
-                              fill="url(#overviewAreaBlue)"
-                            />
-                            <polyline
-                              fill="none"
-                              stroke="#2563eb"
-                              strokeWidth="2.5"
-                              strokeLinejoin="round"
-                              strokeLinecap="round"
-                              points={overviewChartPoints.map((pt) => `${pt.x},${pt.rawY}`).join(' ')}
-                            />
-                            <polyline
-                              fill="none"
-                              stroke="#7c3aed"
-                              strokeWidth="2.5"
-                              strokeLinejoin="round"
-                              strokeLinecap="round"
-                              points={overviewChartPoints
-                                .map((pt) => `${pt.x},${pt.cleanY}`)
-                                .join(' ')}
-                            />
-                          </>
-                        )}
-
-                        {overviewChartPoints.map((pt) => (
-                          <g key={pt.id}>
-                            <circle
-                              cx={pt.x}
-                              cy={pt.rawY}
-                              r="4"
-                              fill="#ffffff"
-                              stroke="#2563eb"
-                              strokeWidth="2.2"
-                            >
-                              <title>{`${pt.name}: ${pt.rawRows} source rows`}</title>
-                            </circle>
-                            <circle
-                              cx={pt.x}
-                              cy={pt.cleanY}
-                              r="4"
-                              fill="#ffffff"
-                              stroke="#7c3aed"
-                              strokeWidth="2.2"
-                            >
-                              <title>{`${pt.name}: ${pt.cleanedRows} cleaned rows`}</title>
-                            </circle>
-                            <text
-                              x={pt.x}
-                              y="148"
-                              textAnchor="middle"
-                              fontSize="10"
-                              fill="#64748b"
-                            >
-                              {pt.shortLabel}
-                            </text>
-                          </g>
-                        ))}
-                      </svg>
-                    </div>
-                  )}
-                </div>
-
-                {/* Recent Activity Panel */}
-                <div className="lg:col-span-5 bg-white border border-indigo-100 rounded-2xl shadow-2xs overflow-hidden flex flex-col">
-                  <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
-                    <h2 className="text-base font-bold text-slate-900">Recent Activity</h2>
-                    <button
-                      type="button"
-                      onClick={() => navigateTo('projects')}
-                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <span>View All</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  {!projectsLoaded ? (
-                    <div className="divide-y divide-slate-100" aria-busy="true" aria-label="Loading activity">
-                      {[0, 1, 2].map((idx) => (
-                        <div key={idx} className="px-5 py-3.5 flex items-center gap-3 animate-pulse">
-                          <div className="w-9 h-9 rounded-xl bg-indigo-50 shrink-0" />
-                          <div className="space-y-2 flex-1">
-                            <div className="h-3.5 bg-slate-200 rounded w-3/4" />
-                            <div className="h-2.5 bg-slate-100 rounded w-1/3" />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : recentDashboardProjects.length === 0 ? (
-                    <div className="flex-1 px-6 py-10 flex flex-col items-center justify-center text-center">
-                      <p className="text-sm font-semibold text-slate-900">No recent activity yet</p>
-                      <p className="mt-1 text-xs text-slate-500 max-w-xs">
-                        Create a project or run a file cleaning session to see updates here.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="divide-y divide-slate-100 flex-1">
-                      {recentDashboardProjects.map((proj) => {
-                        const isCompleted = proj.status === 'completed';
-                        return (
-                          <button
-                            key={proj.id}
-                            type="button"
-                            onClick={() => openProjectWorkspace(proj.id)}
-                            className="w-full px-5 py-3.5 hover:bg-indigo-50/40 transition-colors flex items-center justify-between gap-3 text-left cursor-pointer"
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div
-                                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                                  isCompleted
-                                    ? 'bg-emerald-50 text-emerald-600'
-                                    : proj.mode === 'clean'
-                                      ? 'bg-blue-50 text-blue-600'
-                                      : 'bg-violet-50 text-violet-600'
-                                }`}
-                              >
-                                {isCompleted ? (
-                                  <CheckCircle2 className="w-4 h-4" />
-                                ) : proj.mode === 'clean' ? (
-                                  <FileSpreadsheet className="w-4 h-4" />
-                                ) : (
-                                  <FileText className="w-4 h-4" />
-                                )}
-                              </div>
-                              <div className="min-w-0">
-                                <p className="text-sm font-semibold text-slate-900 truncate">
-                                  {proj.name}
-                                </p>
-                                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                                  {formatRelativeTime(proj.updatedAt)} · {proj.cleanedRowCount} rows
-                                </p>
-                              </div>
-                            </div>
-                            <span
-                              className={`text-xs font-semibold shrink-0 ${
-                                isCompleted
-                                  ? 'text-emerald-700'
-                                  : proj.status === 'archived'
-                                    ? 'text-slate-500'
-                                    : 'text-indigo-700'
-                              }`}
-                            >
-                              {isCompleted ? 'Done' : proj.status === 'archived' ? 'Archived' : 'Active'}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Quick Actions 4-Card Row */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <button
-                  type="button"
-                  onClick={() => setShowNewProjectModal(true)}
-                  className="bg-white border border-indigo-100 hover:border-blue-300 hover:shadow-sm rounded-2xl p-4 text-left transition-all flex items-center justify-between gap-3 cursor-pointer"
-                >
-                  <span className="flex items-center gap-3 min-w-0">
-                    <span className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-                      <UploadCloud className="w-5 h-5" />
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block text-sm font-bold text-slate-900 truncate">Upload File</span>
-                      <span className="block text-xs text-slate-500 truncate">Excel, CSV, PDF</span>
-                    </span>
-                  </span>
-                  <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={openQuickCleaner}
-                  className="bg-white border border-indigo-100 hover:border-violet-300 hover:shadow-sm rounded-2xl p-4 text-left transition-all flex items-center justify-between gap-3 cursor-pointer"
-                >
-                  <span className="flex items-center gap-3 min-w-0">
-                    <span className="w-10 h-10 rounded-xl bg-violet-50 text-violet-600 flex items-center justify-center shrink-0">
-                      <Wand2 className="w-5 h-5" />
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block text-sm font-bold text-slate-900 truncate">Clear Data</span>
-                      <span className="block text-xs text-slate-500 truncate">AI Cleaning</span>
-                    </span>
-                  </span>
-                  <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => navigateTo('statistics')}
-                  className="bg-white border border-indigo-100 hover:border-emerald-300 hover:shadow-sm rounded-2xl p-4 text-left transition-all flex items-center justify-between gap-3 cursor-pointer"
-                >
-                  <span className="flex items-center gap-3 min-w-0">
-                    <span className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-                      <BarChart3 className="w-5 h-5" />
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block text-sm font-bold text-slate-900 truncate">View Reports</span>
-                      <span className="block text-xs text-slate-500 truncate">Charts &amp; Insights</span>
-                    </span>
-                  </span>
-                  <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => navigateTo('exports')}
-                  className="bg-white border border-indigo-100 hover:border-amber-300 hover:shadow-sm rounded-2xl p-4 text-left transition-all flex items-center justify-between gap-3 cursor-pointer"
-                >
-                  <span className="flex items-center gap-3 min-w-0">
-                    <span className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-                      <Download className="w-5 h-5" />
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block text-sm font-bold text-slate-900 truncate">Export Data</span>
-                      <span className="block text-xs text-slate-500 truncate">XLSX, CSV, PDF</span>
-                    </span>
-                  </span>
-                  <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
-                </button>
-              </div>
-            </div>
+            <DashboardHomeView
+              firstName={firstName}
+              profile={profile}
+              planLabel={planLabel}
+              projects={projects}
+              projectsLoading={!projectsLoaded}
+              completedProjectsCount={completedProjectsCount}
+              totalCleanedRows={totalCleanedRows}
+              totalIssuesFixed={totalIssuesFixed}
+              overviewChartPoints={overviewChartPoints}
+              billing={billing}
+              billingLoading={loadingBilling}
+              onRefreshBilling={() => void refreshBillingSnapshot()}
+              onOpenStartProject={openStartProject}
+              onOpenClearData={openQuickCleaner}
+              onOpenSandbox={() => navigateTo('sandbox')}
+              onOpenProjects={() => navigateTo('projects')}
+              onOpenProjectWorkspace={openProjectWorkspace}
+              onOpenPricing={() => navigateTo('pricing')}
+              onOpenReports={() => navigateTo('statistics')}
+              formatRelativeTime={formatRelativeTime}
+            />
           )}
 
-          {/* ==================== MY PROJECTS VIEW ==================== */}
+          {/* ==================== PROJECTS DIRECTORY VIEW ==================== */}
           {activeView === 'projects' && (
-            <div className="space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-                <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 to-violet-600 text-white flex items-center justify-center shadow-sm shrink-0 mt-0.5">
-                    <FolderKanban className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-                      My Projects
-                    </h1>
-                    <p className="mt-0.5 text-sm text-slate-600">
-                      Manage your uploaded files, AI data cleaning sessions, and completed exports.
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowNewProjectModal(true)}
-                  className="self-start sm:self-auto min-h-[42px] px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 hover:from-blue-700 hover:to-violet-700 rounded-xl shadow-xs inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>New Project (-1 Credit)</span>
-                </button>
-              </div>
-
-              {/* Filter & Sort Bar */}
-              <div className="bg-white border border-indigo-100 rounded-2xl p-4 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModeFilter('all');
-                      setStatusFilter('all');
-                    }}
-                    className={`px-3.5 py-1.5 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap cursor-pointer ${
-                      modeFilter === 'all' && statusFilter === 'all'
-                        ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-xs'
-                        : 'bg-indigo-50/70 text-slate-700 hover:bg-indigo-100'
-                    }`}
-                  >
-                    All ({projects.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModeFilter('clean');
-                      setStatusFilter('all');
-                    }}
-                    className={`px-3.5 py-1.5 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap cursor-pointer ${
-                      modeFilter === 'clean' && statusFilter === 'all'
-                        ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-xs'
-                        : 'bg-indigo-50/70 text-slate-700 hover:bg-indigo-100'
-                    }`}
-                  >
-                    Excel / CSV ({cleanModeProjectsCount})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModeFilter('extract');
-                      setStatusFilter('all');
-                    }}
-                    className={`px-3.5 py-1.5 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap cursor-pointer ${
-                      modeFilter === 'extract' && statusFilter === 'all'
-                        ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-xs'
-                        : 'bg-indigo-50/70 text-slate-700 hover:bg-indigo-100'
-                    }`}
-                  >
-                    PDF / Docs ({extractModeProjectsCount})
-                  </button>
-                  {(['active', 'completed', 'archived'] as const).map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => {
-                        setModeFilter('all');
-                        setStatusFilter(st);
-                      }}
-                      className={`px-3.5 py-1.5 text-xs font-semibold rounded-xl transition-colors capitalize whitespace-nowrap cursor-pointer ${
-                        statusFilter === st
-                          ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-xs'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                      }`}
-                    >
-                      {st === 'active' ? 'Processing' : st}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                  <div className="relative">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={projectSearch}
-                      onChange={(e) => setProjectSearch(e.target.value)}
-                      placeholder="Search projects..."
-                      className="w-full sm:w-52 pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:bg-white focus:border-indigo-600 focus:outline-none"
-                    />
-                  </div>
-                  <select
-                    aria-label="Sort projects"
-                    value={projectSort}
-                    onChange={(e) => setProjectSort(e.target.value as 'updated' | 'created' | 'name')}
-                    className="px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:border-indigo-600 focus:outline-none cursor-pointer"
-                  >
-                    <option value="updated">Sort: Recently Updated</option>
-                    <option value="created">Sort: Newest First</option>
-                    <option value="name">Sort: Name A–Z</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Modern 2-Column Project Cards Grid */}
-              {!projectsLoaded ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-busy="true">
-                  {[0, 1, 2, 3].map((skeletonIdx) => (
-                    <div
-                      key={skeletonIdx}
-                      className="bg-white border border-indigo-100 rounded-2xl p-5 space-y-4 animate-pulse"
-                    >
-                      <div className="flex items-center gap-3.5">
-                        <div className="w-12 h-12 rounded-xl bg-indigo-50 shrink-0" />
-                        <div className="space-y-2 flex-1">
-                          <div className="h-4 bg-slate-200 rounded w-2/3" />
-                          <div className="h-3 bg-slate-100 rounded w-1/2" />
-                        </div>
-                      </div>
-                      <div className="h-9 bg-slate-100 rounded-xl w-full" />
-                    </div>
-                  ))}
-                </div>
-              ) : filteredProjects.length === 0 ? (
-                <div className="bg-white border border-indigo-100 rounded-2xl px-6 py-14 text-center shadow-2xs">
-                  <p className="text-base font-bold text-slate-900">
-                    {projects.length === 0
-                      ? 'No projects created yet'
-                      : 'No projects match your current search or filter'}
-                  </p>
-                  <p className="mt-1.5 text-sm text-slate-500 max-w-md mx-auto">
-                    {projects.length === 0
-                      ? 'Create an AI Data Cleaning or AI Data Entry project to start organizing your datasets.'
-                      : 'Try clearing the search query or switching the filter tabs above.'}
-                  </p>
-                  {projects.length === 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowNewProjectModal(true)}
-                      className="mt-5 min-h-[42px] px-4 py-2 text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-700 hover:to-violet-700 rounded-xl inline-flex items-center gap-2 cursor-pointer"
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span>Create First Project</span>
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {filteredProjects.map((proj) => {
-                    const wfKind = resolveProjectWorkflow(proj);
-                    const wfMeta = getWorkflowMeta(wfKind);
-                    const isCompleted = proj.status === 'completed';
-                    const isArchived = proj.status === 'archived';
-                    const WfIcon =
-                      wfKind === 'entry'
-                        ? FileText
-                        : wfKind === 'analyst'
-                          ? BarChart3
-                          : wfKind === 'clean_analyst'
-                            ? Layers
-                            : FileSpreadsheet;
-
-                    return (
-                      <div
-                        key={proj.id}
-                        className="bg-white border border-indigo-100 hover:border-indigo-300 rounded-2xl p-5 shadow-2xs hover:shadow-md transition-all flex flex-col justify-between gap-4"
-                      >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex items-start gap-3.5 min-w-0">
-                            <div
-                              className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 border ${wfMeta.accentBg} ${wfMeta.accentText} ${wfMeta.accentBorder}`}
-                            >
-                              <WfIcon className="w-6 h-6" />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <h2 className="text-sm sm:text-base font-bold text-slate-900 truncate">
-                                  {proj.name}
-                                </h2>
-                                <span
-                                  className={`px-2 py-0.5 text-[10px] font-bold rounded-md border ${wfMeta.accentBg} ${wfMeta.accentText} ${wfMeta.accentBorder}`}
-                                >
-                                  {wfMeta.shortLabel}
-                                </span>
-                              </div>
-                              <p className="mt-1 text-xs text-slate-600 font-mono tabular-nums">
-                                Rows: {proj.cleanedRowCount.toLocaleString()} · Fixes:{' '}
-                                {proj.issuesFixedCount.toLocaleString()}
-                              </p>
-                              <p className="mt-0.5 text-[11px] text-slate-400 font-mono tabular-nums">
-                                Created {formatShortDate(proj.createdAt)} · Updated{' '}
-                                {formatRelativeTime(proj.updatedAt)}
-                              </p>
-                            </div>
-                          </div>
-
-                          <span
-                            className={`text-xs font-semibold shrink-0 ${
-                              isCompleted
-                                ? 'text-emerald-700'
-                                : isArchived
-                                  ? 'text-slate-500'
-                                  : 'text-blue-700'
-                            }`}
-                          >
-                            {isCompleted ? 'Completed' : isArchived ? 'Archived' : 'Active'}
-                          </span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
-                          <button
-                            type="button"
-                            onClick={() => openProjectWorkspace(proj.id)}
-                            className="flex-1 min-h-[38px] px-3.5 py-2 text-xs font-semibold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 rounded-xl whitespace-nowrap cursor-pointer"
-                          >
-                            Open Workspace
-                          </button>
-
-                          {!isArchived && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRenamingProject(proj);
-                                setRenameDraft(proj.name);
-                              }}
-                              title="Rename project"
-                              className="min-h-[38px] px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                              <span>Rename</span>
-                            </button>
-                          )}
-
-                          {(isCompleted || isArchived) && (
-                            <button
-                              type="button"
-                              disabled={reopeningProjectId === proj.id}
-                              onClick={() => void handleReopenProject(proj)}
-                              className="min-h-[38px] px-3 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-xl inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-50 cursor-pointer"
-                            >
-                              {reopeningProjectId === proj.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <RotateCcw className="w-3.5 h-3.5" />
-                              )}
-                              <span>Reopen</span>
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => setDeletingProject(proj)}
-                            title="Delete project"
-                            aria-label={`Delete ${proj.name}`}
-                            className="min-h-[38px] px-2.5 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-xl inline-flex items-center justify-center cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+            <ProjectsDirectoryView
+              projects={projects}
+              filteredProjects={filteredProjects}
+              projectsLoading={!projectsLoaded}
+              projectSearch={projectSearch}
+              onProjectSearchChange={setProjectSearch}
+              statusFilter={statusFilter}
+              onStatusFilterChange={setStatusFilter}
+              modeFilter={modeFilter}
+              onModeFilterChange={setModeFilter}
+              projectSort={projectSort}
+              onProjectSortChange={setProjectSort}
+              reopeningProjectId={reopeningProjectId}
+              onOpenStartProject={openStartProject}
+              onOpenProjectWorkspace={openProjectWorkspace}
+              onReopenProject={(proj) => void handleReopenProject(proj)}
+              onRequestRename={(proj) => {
+                setRenamingProject(proj);
+                setRenameDraft(proj.name);
+              }}
+              onRequestDelete={(proj) => setDeletingProject(proj)}
+              formatShortDate={formatShortDate}
+              formatRelativeTime={formatRelativeTime}
+            />
           )}
 
           {/* ==================== CLEAR DATA / WORKSPACE VIEW ==================== */}
           {activeView === 'workspace' &&
             (selectedProject ? (
-              <ProjectWorkspace
-                key={selectedProject.id}
-                project={selectedProject}
-                onBack={() => navigateTo('projects')}
-                onDeleted={() => {
-                  setToast({ type: 'success', text: 'Project deleted permanently.' });
-                  navigateTo('projects');
-                }}
-                onErrorDetected={(msg) => setRecentAppError(msg)}
-                onOpenSupportWithError={(msg) => openSupportWithError(msg)}
-                onActiveDatasetChange={setActiveDataset}
-                workspaceBridgeRef={workspaceBridgeRef}
-              />
+              <div>
+                <ClearDataProjectSwitcher
+                  projects={projects}
+                  selectedProject={selectedProject}
+                  onSelectProject={openProjectWorkspace}
+                  onStartNewProject={openStartProject}
+                  onOpenAllProjects={() => navigateTo('projects')}
+                />
+                <ProjectWorkspace
+                  key={selectedProject.id}
+                  project={selectedProject}
+                  onBack={() => navigateTo('projects')}
+                  onDeleted={() => {
+                    setToast({ type: 'success', text: 'Project deleted permanently.' });
+                    navigateTo('projects');
+                  }}
+                  onErrorDetected={(msg) => setRecentAppError(msg)}
+                  onOpenSupportWithError={(msg) => openSupportWithError(msg)}
+                  onActiveDatasetChange={setActiveDataset}
+                  workspaceBridgeRef={workspaceBridgeRef}
+                />
+              </div>
             ) : !projectsLoaded ? (
-              <div className="bg-white border border-indigo-100 rounded-2xl p-10 text-center space-y-3">
-                <Loader2 className="w-6 h-6 text-indigo-600 animate-spin mx-auto" />
+              <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
+                <Loader2 className="w-6 h-6 text-blue-600 animate-spin mx-auto" />
                 <p className="text-sm font-semibold text-slate-900">Loading Clear Data workspace...</p>
                 <p className="text-xs text-slate-500">
                   Syncing project data from Cloud Firestore.
                 </p>
               </div>
             ) : (
-              /* Clear Data Quick-Start Hub when user has no active project yet */
-              <div className="space-y-6">
-                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-                  <div className="flex items-start gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 to-violet-600 text-white flex items-center justify-center shadow-sm shrink-0 mt-0.5">
-                      <Wand2 className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-                        Clear Data
-                      </h1>
-                      <p className="mt-0.5 text-sm text-slate-600">
-                        Upload your spreadsheet or document, review duplicates &amp; missing values, and preview Before vs. After changes.
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => navigateTo('sandbox')}
-                    className="self-start sm:self-auto min-h-[40px] px-4 py-2 text-xs font-semibold text-indigo-700 bg-white border border-indigo-200 hover:bg-indigo-50 rounded-xl inline-flex items-center gap-2 cursor-pointer"
-                  >
-                    <FlaskConical className="w-4 h-4" />
-                    <span>Try Free Test Mode (0 Credits)</span>
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-                  {/* Upload Dropzone Card */}
-                  <div className="lg:col-span-7 bg-white border-2 border-dashed border-indigo-200 rounded-2xl p-8 flex flex-col items-center justify-center text-center shadow-2xs">
-                    <div className="w-14 h-14 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-                      <UploadCloud className="w-7 h-7" />
-                    </div>
-                    <h2 className="mt-4 text-lg font-bold text-slate-900">
-                      Upload a file to start cleaning
-                    </h2>
-                    <p className="mt-1 text-xs sm:text-sm text-slate-500 max-w-md">
-                      Supports Excel (.xlsx, .xls), CSV (.csv), PDF (.pdf), Word (.docx), JSON, and TXT files.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setShowNewProjectModal(true)}
-                      className="mt-5 min-h-[44px] px-6 py-2.5 text-sm font-semibold text-white bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 hover:from-blue-700 hover:to-violet-700 rounded-xl shadow-md shadow-indigo-600/20 inline-flex items-center gap-2 cursor-pointer"
-                    >
-                      <UploadCloud className="w-4 h-4" />
-                      <span>Choose File &amp; Create Project (-1 Credit)</span>
-                    </button>
-                  </div>
-
-                  {/* Cleaning Capabilities Checklist Card */}
-                  <div className="lg:col-span-5 bg-white border border-indigo-100 rounded-2xl p-6 shadow-2xs flex flex-col justify-between">
-                    <div>
-                      <h2 className="text-base font-bold text-slate-900">Cleaning Tools Included</h2>
-                      <p className="mt-1 text-xs text-slate-500">
-                        Available inside every Clear Data project workspace with full Undo/Redo
-                      </p>
-                      <ul className="mt-4 space-y-2.5 text-sm text-slate-700">
-                        {[
-                          'Remove Duplicates (review side-by-side)',
-                          'Fix Missing Data (never invents unknown facts)',
-                          'Standardize Names, Addresses & PIN Codes',
-                          'Highlight Every Changed Cell (Before / After)',
-                          'Apply Changes, Undo & Redo Controls',
-                          'Export Cleaned Excel, CSV & PDF Reports',
-                        ].map((tool) => (
-                          <li key={tool} className="flex items-start gap-2.5">
-                            <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
-                            <span>{tool}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowNewProjectModal(true)}
-                      className="mt-6 w-full min-h-[42px] px-4 py-2 text-xs sm:text-sm font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-xl inline-flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      <Sparkles className="w-4 h-4" />
-                      <span>Start Cleaning</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
+              <ClearDataHubView
+                onStartWorkflow={openStartProject}
+                onOpenSandbox={() => navigateTo('sandbox')}
+                onOpenProjects={() => navigateTo('projects')}
+                projectCount={projects.length}
+              />
             ))}
 
           {/* ==================== STATISTICS VIEW ==================== */}
@@ -2259,7 +1411,7 @@ export default function App() {
       {/* Android / Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile quick navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-white/95 backdrop-blur-xs border-t border-blue-100 px-1 grid grid-cols-5 items-center"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-1 grid grid-cols-5 items-center"
       >
         {mobileTabs.map((tab) => {
           const Icon = tab.icon;

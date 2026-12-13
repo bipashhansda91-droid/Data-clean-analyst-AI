@@ -58,10 +58,11 @@ describe('Data Clean AI — Full 5-Plan SaaS Engine, Daily IST Reset, Token Acco
     expect(DEFAULT_ADMIN_PLANS.very_long.aiCostBudgetUsd).toBe(300);
   });
 
-  it('enforces Free Plan 3 files/month limit and blocks the 4th file', async () => {
+  it('enforces Free Plan 3 files total limit (not per month) and does not reset on month rollover', async () => {
     const store = new SaasStore(null);
     const user = { uid: 'u_free', email: 'free@example.com', displayName: 'Free Tester' };
     const now = new Date('2026-11-26T10:00:00Z');
+    const nextMonth = new Date('2026-12-15T10:00:00Z');
 
     await store.verifyAndConsumeFileAllowance(user, { fileName: 'f1.csv', fileType: 'csv' }, now);
     await store.verifyAndConsumeFileAllowance(user, { fileName: 'f2.xlsx', fileType: 'xlsx' }, now);
@@ -76,7 +77,19 @@ describe('Data Clean AI — Full 5-Plan SaaS Engine, Daily IST Reset, Token Acco
       store.verifyAndConsumeFileAllowance(user, { fileName: 'f4.csv', fileType: 'csv' }, now)
     ).rejects.toMatchObject({
       status: 429,
-      code: 'MONTHLY_FILE_LIMIT_REACHED',
+      code: 'FREE_FILE_LIMIT_REACHED',
+    });
+
+    // Next month: Free plan MUST NOT reset its 3-file total limit
+    const nextMonthSnap = await store.getUserBillingSnapshot(user, nextMonth);
+    expect(nextMonthSnap.monthlyFilesUsed).toBe(3);
+    expect(nextMonthSnap.monthlyFilesRemaining).toBe(0);
+
+    await expect(
+      store.verifyAndConsumeFileAllowance(user, { fileName: 'f4_next_month.csv', fileType: 'csv' }, nextMonth)
+    ).rejects.toMatchObject({
+      status: 429,
+      code: 'FREE_FILE_LIMIT_REACHED',
     });
   });
 

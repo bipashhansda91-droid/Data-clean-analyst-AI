@@ -143,7 +143,7 @@ export function FileUploadPanel({
       lastFailedFileRef.current = null;
       await onFileExtracted(parsed, fileId);
       setUploadSuccess(
-        `${parsed.fileName} (${formatFileSize(parsed.fileSize)}) uploaded and extracted privately.`
+        `${parsed.fileName} (${formatFileSize(parsed.fileSize)}) uploaded — Clean, Analyst, and Data Entry results are displayed below.`
       );
     } catch (err) {
       const retryable = isRetryableApiError(err);

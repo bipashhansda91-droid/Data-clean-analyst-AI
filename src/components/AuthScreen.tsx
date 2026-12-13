@@ -558,7 +558,7 @@ export function AuthScreen({
                 setMode('signup');
                 setSuccessMsg(
                   planId === 'free'
-                    ? 'Create your free account to get started with 3 files/month and 10,000 input tokens.'
+                    ? 'Create your free account to get started with 3 files total and 10,000 input tokens.'
                     : `Create your account or log in to subscribe to the ${planId.replace('_', ' ').toUpperCase()} plan.`
                 );
               }}

@@ -240,7 +240,7 @@ export function PricingView({
               <div className="text-indigo-100 font-mono tabular-nums">
                 {billing.isPaidPlan
                   ? `Daily Files: ${billing.dailyFilesUsed}/${billing.dailyFilesLimit ?? 2}`
-                  : `Monthly Files: ${billing.monthlyFilesUsed}/${billing.monthlyFilesLimit ?? 3}`}
+                  : `Free Files: ${billing.monthlyFilesUsed}/${billing.monthlyFilesLimit ?? 3} total`}
               </div>
             </div>
           )}
@@ -295,7 +295,7 @@ export function PricingView({
           const fileLimitLabel =
             plan.dailyFileLimit !== null
               ? `${plan.dailyFileLimit} files/day`
-              : `${plan.monthlyFileLimit ?? 3} files/month`;
+              : `${plan.monthlyFileLimit ?? 3} files total`;
 
           return (
             <div
@@ -400,7 +400,7 @@ export function PricingView({
                   </div>
                   <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-current/10">
                     <span className={isPublicMode ? 'text-slate-300' : 'text-slate-600'}>
-                      {isPaid ? 'Daily File Limit' : 'File Limit'}
+                      {isPaid ? 'Daily File Limit' : 'Total File Limit'}
                     </span>
                     <span
                       className={`font-mono font-bold tabular-nums ${
@@ -497,7 +497,7 @@ export function PricingView({
             Daily File Allowance &amp; Monthly Token Rules
           </p>
           <p className="text-xs leading-relaxed">
-            Paid plans (Small, Medium, Long, Very Long) allow <strong>2 files/day</strong> resetting automatically at <strong>12:00 AM Asia/Kolkata</strong> with no monthly file cap; unused daily files do not carry forward. The Free plan includes <strong>3 files/month</strong>. Input and Output tokens are tracked separately and reset each monthly billing cycle.
+            Paid plans (Small, Medium, Long, Very Long) allow <strong>2 files/day</strong> resetting automatically at <strong>12:00 AM Asia/Kolkata</strong> with no monthly file cap; unused daily files do not carry forward. The Free plan includes <strong>3 files total</strong> (one-time limit, not per month). Input and Output tokens are tracked separately and reset each monthly billing cycle.
           </p>
         </div>
         {!isPublicMode && onGoToReferrals && (
@@ -569,12 +569,12 @@ export function PricingView({
               </div>
               <div className="py-2.5 flex items-center justify-between gap-2">
                 <span className="text-slate-500">
-                  {billing.isPaidPlan ? 'Daily Files Remaining' : 'Monthly Files Remaining'}
+                  {billing.isPaidPlan ? 'Daily Files Remaining' : 'Free Files Remaining'}
                 </span>
                 <span className="font-mono text-xs font-bold tabular-nums text-indigo-700">
                   {billing.isPaidPlan
                     ? `${billing.dailyFilesRemaining ?? 0} / ${billing.dailyFilesLimit ?? 2}`
-                    : `${billing.monthlyFilesRemaining ?? 0} / ${billing.monthlyFilesLimit ?? 3}`}
+                    : `${billing.monthlyFilesRemaining ?? 0} / ${billing.monthlyFilesLimit ?? 3} total`}
                 </span>
               </div>
             </div>

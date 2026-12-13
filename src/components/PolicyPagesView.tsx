@@ -471,7 +471,7 @@ export function PolicyPagesView({
                     const fileAllowance =
                       plan.dailyFileLimit !== null
                         ? `${plan.dailyFileLimit} files/day`
-                        : `${plan.monthlyFileLimit ?? 3} files/month`;
+                        : `${plan.monthlyFileLimit ?? 3} files total`;
                     return (
                       <tr key={plan.id} className={isDark ? 'hover:bg-white/[0.03]' : 'hover:bg-slate-50/70'}>
                         <td className="py-3.5 px-4 font-bold whitespace-nowrap align-top">
@@ -522,7 +522,7 @@ export function PolicyPagesView({
                 <strong>Paid Plan Daily File Limit:</strong> Paid plans (Small, Medium, Long, Very Long) allow <strong>2 files per day</strong> with no monthly file cap. The daily counter resets automatically at <strong>12:00 AM Asia/Kolkata (IST)</strong>. Unused daily files do not carry forward to the following day.
               </li>
               <li>
-                <strong>Free Plan File Limit:</strong> The Free plan allows <strong>3 files per month</strong>.
+                <strong>Free Plan File Limit:</strong> The Free plan allows <strong>3 files total</strong> (one-time allowance, not per month).
               </li>
               <li>
                 <strong>Separate Input &amp; Output Tokens:</strong> Monthly Input Tokens and Monthly Output Tokens are tracked separately based on actual AI API usage, reset each monthly billing cycle, and AI processing pauses until renewal or upgrade if either token balance reaches zero.

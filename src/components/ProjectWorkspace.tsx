@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Columns2,
   Download,
+  Eraser,
   Eye,
   FileArchive,
   FileJson,
@@ -86,6 +87,8 @@ import { DataAnalystPanel } from './DataAnalystPanel';
 import { SmartToolsPanel } from './SmartToolsPanel';
 import { CombinedWorkflowStepper } from './CombinedWorkflowStepper';
 import { ProcessingOverlay } from './ProcessingOverlay';
+import { InstantResultsSuite, type InstantUploadMeta } from './InstantResultsSuite';
+import { runInstantUploadPipeline } from '../utils/instantUploadPipeline';
 import type {
   CleaningChange,
   CleaningResult,
@@ -224,6 +227,7 @@ export function ProjectWorkspace({
   } | null>(null);
   const [retryStatusText, setRetryStatusText] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmClearData, setConfirmClearData] = useState(false);
   const [projectFiles, setProjectFiles] = useState<ProjectFile[]>([]);
   const [exportPreviewFormat, setExportPreviewFormat] = useState<ExportFormat | null>(null);
   const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
@@ -244,8 +248,11 @@ export function ProjectWorkspace({
     error: null,
   });
 
+  const [instantUploadMeta, setInstantUploadMeta] = useState<InstantUploadMeta | null>(null);
+
   const csvInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const instantResultsRef = useRef<HTMLDivElement>(null);
   const aiPanelRef = useRef<HTMLDivElement>(null);
   const gridSectionRef = useRef<HTMLDivElement>(null);
   const exportBarRef = useRef<HTMLDivElement>(null);
@@ -796,31 +803,59 @@ export function ProjectWorkspace({
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       const text = typeof reader.result === 'string' ? reader.result : '';
       const trimmed = text.slice(0, 50000);
       setRawInput(trimmed);
+
       const parsed = parseTabularTextPreview(trimmed);
-      if (parsed.columns.length > 0 && parsed.rows.length > 0) {
+      const pipeline = await runInstantUploadPipeline({
+        fileName: file.name,
+        fileType: 'csv',
+        rawText: trimmed,
+        parsedColumns: parsed.columns,
+        parsedRows: parsed.rows,
+        cleanOptions,
+      });
+
+      if (pipeline.cleaned.columns.length > 0 && pipeline.cleaned.rows.length > 0) {
         if (rows.length > 0) {
-          pushUndoSnapshot(`Load ${file.name}`);
+          pushUndoSnapshot(`Upload & auto-process ${file.name}`);
         }
-        setColumns(parsed.columns);
-        setRows(parsed.rows);
-        setRawRowCount(parsed.rows.length);
-        setOriginalBaseline({
-          columns: [...parsed.columns],
-          rows: parsed.rows.map((r) => ({ ...r })),
+        setColumns(pipeline.cleaned.columns);
+        setRows(pipeline.cleaned.rows);
+        setOriginalBaseline(pipeline.originalBaseline);
+        setRawRowCount(pipeline.cleaned.stats.originalRows);
+        setIssuesFixedCount(pipeline.cleaned.stats.totalFixes);
+        setChanges(pipeline.cleaned.changes);
+        setSummary(pipeline.combinedSummary);
+        setInstantUploadMeta({
+          fileName: pipeline.fileName,
+          processedAt: pipeline.processedAt,
+          sourceKind: pipeline.entry.sourceKind,
+          stats: pipeline.cleaned.stats,
         });
         setQualityFilter('all');
+        setWorkspaceSection('clean');
         setHasUnsavedChanges(true);
-        const report = analyzeDatasetQuality(parsed.columns, parsed.rows, {
-          treatNaAsMissing: false,
+
+        await persistWorkspace({
+          columns: pipeline.cleaned.columns,
+          rows: pipeline.cleaned.rows,
+          rawRowCount: pipeline.cleaned.stats.originalRows,
+          issuesFixedCount: pipeline.cleaned.stats.totalFixes,
+          summary: pipeline.combinedSummary,
+          rawDataPreview: trimmed,
+          silentSuccess: true,
         });
+
         setStatusMessage({
           type: 'success',
-          text: `Loaded "${file.name}" (${parsed.rows.length} rows, ${parsed.columns.length} columns) — detected ${report.duplicateRowIndices.length} duplicate row(s) and ${report.missingCellsCount} missing cell(s). Use Review & Remove Duplicates, Fix Missing Data, Standardize & Validate, or Preview Cleaned Data.`,
+          text: `Processed "${file.name}" immediately: ${pipeline.cleaned.stats.originalRows} → ${pipeline.cleaned.stats.cleanedRows} cleaned rows (${pipeline.cleaned.stats.totalFixes} fixes), Quality ${pipeline.analyst.qualityScore.score}/100, and ${pipeline.entry.recordCount} structured Data Entry records ready below.`,
         });
+        setTimeout(() => {
+          instantResultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 80);
       } else {
         setStatusMessage({
           type: 'success',
@@ -1305,6 +1340,21 @@ export function ProjectWorkspace({
     setRows((prev) => [...prev, emptyRow]);
   };
 
+  const handleAddStructuredEntryRecord = (record: Record<string, string>) => {
+    if (isArchived || columns.length === 0) return;
+    pushUndoSnapshot('Add structured entry record');
+    const normalized: Record<string, string> = {};
+    columns.forEach((col) => {
+      normalized[col] = String(record[col] ?? '').trim();
+    });
+    setHasUnsavedChanges(true);
+    setRows((prev) => [...prev, normalized]);
+    setStatusMessage({
+      type: 'success',
+      text: 'Added new structured Data Entry record. Clean, Analyst, and Spreadsheet views updated live.',
+    });
+  };
+
   const handleAddColumn = (e: React.FormEvent) => {
     e.preventDefault();
     if (isArchived) return;
@@ -1550,33 +1600,86 @@ export function ProjectWorkspace({
     }
   };
 
-  const handleFileExtracted = async (parsed: ParsedFileResponse) => {
+  const handleFileExtracted = async (parsed: ParsedFileResponse, fileId?: string) => {
     const extractedPreview = parsed.extractedText || '';
     if (extractedPreview) {
       setRawInput(extractedPreview);
     }
 
-    if (parsed.columns.length > 0 && parsed.rows.length > 0) {
+    const aiExtractor =
+      parsed.columns.length === 0 && parsed.rows.length === 0 && extractedPreview.trim().length > 0
+        ? async (rawText: string) => {
+            const res = await runAiDataExtraction({
+              unstructuredText: rawText,
+              targetColumns: [],
+              instructions:
+                'Extract all structured records or key-value fields cleanly for data entry, cleaning, and analytics.',
+            });
+            return res.columns.length > 0 && res.rows.length > 0
+              ? { columns: res.columns, rows: res.rows, summary: res.summary }
+              : null;
+          }
+        : undefined;
+
+    const pipeline = await runInstantUploadPipeline(
+      {
+        fileName: parsed.fileName,
+        fileType: parsed.fileType,
+        rawText: extractedPreview,
+        parsedColumns: parsed.columns || [],
+        parsedRows: parsed.rows || [],
+        cleanOptions,
+      },
+      aiExtractor
+    );
+
+    if (pipeline.cleaned.columns.length > 0 && pipeline.cleaned.rows.length > 0) {
       if (rows.length > 0) {
-        pushUndoSnapshot(`Import ${parsed.fileName}`);
+        pushUndoSnapshot(`Upload & auto-process ${parsed.fileName}`);
       }
-      setColumns(parsed.columns);
-      setRows(parsed.rows);
-      setOriginalBaseline({
-        columns: [...parsed.columns],
-        rows: parsed.rows.map((r) => ({ ...r })),
+      setColumns(pipeline.cleaned.columns);
+      setRows(pipeline.cleaned.rows);
+      setOriginalBaseline(pipeline.originalBaseline);
+      setRawRowCount(pipeline.cleaned.stats.originalRows);
+      setIssuesFixedCount(pipeline.cleaned.stats.totalFixes);
+      setChanges(pipeline.cleaned.changes);
+      setSummary(pipeline.combinedSummary);
+      setInstantUploadMeta({
+        fileName: pipeline.fileName,
+        processedAt: pipeline.processedAt,
+        sourceKind: pipeline.entry.sourceKind,
+        stats: pipeline.cleaned.stats,
       });
-      setRawRowCount(parsed.extractedRowCount || parsed.rows.length);
-      setSummary(parsed.summary);
+      setQualityFilter('all');
+      setWorkspaceSection('clean');
       setActiveTab('clean');
 
       await persistWorkspace({
-        columns: parsed.columns,
-        rows: parsed.rows,
-        rawRowCount: parsed.extractedRowCount || parsed.rows.length,
-        summary: parsed.summary,
+        columns: pipeline.cleaned.columns,
+        rows: pipeline.cleaned.rows,
+        rawRowCount: pipeline.cleaned.stats.originalRows,
+        issuesFixedCount: pipeline.cleaned.stats.totalFixes,
+        summary: pipeline.combinedSummary,
         rawDataPreview: extractedPreview,
+        silentSuccess: true,
       });
+
+      if (fileId) {
+        try {
+          await markProjectFileCleaned(project.id, fileId);
+        } catch {
+          // Non-fatal if file status badge could not be updated
+        }
+      }
+
+      setStatusMessage({
+        type: 'success',
+        text: `Processed "${parsed.fileName}" immediately: ${pipeline.cleaned.stats.originalRows} → ${pipeline.cleaned.stats.cleanedRows} cleaned rows (${pipeline.cleaned.stats.totalFixes} fixes), Quality ${pipeline.analyst.qualityScore.score}/100, and ${pipeline.entry.recordCount} structured Data Entry records ready below.`,
+      });
+
+      setTimeout(() => {
+        instantResultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 80);
     } else {
       setSummary(parsed.summary);
       setActiveTab('extract');
@@ -1767,6 +1870,54 @@ export function ProjectWorkspace({
     void handleDirectDownload('json');
   };
 
+  const handleConfirmClearWorkspaceData = async () => {
+    if (isArchived || commandLockRef.current) return;
+    commandLockRef.current = true;
+    const removedRowCount = rows.length;
+    try {
+      if (rows.length > 0 || columns.length > 0) {
+        pushUndoSnapshot(`Clear working dataset (${removedRowCount} rows)`);
+      }
+      setColumns([]);
+      setRows([]);
+      setRawInput('');
+      setChanges([]);
+      setSummary('');
+      setRawRowCount(0);
+      setIssuesFixedCount(0);
+      setInstantUploadMeta(null);
+      setPendingCleanPreview(null);
+      setPendingBeforeSnapshot(null);
+      setOriginalBaseline(null);
+      setTableSearch('');
+      setQualityFilter('all');
+      setTablePage(1);
+      setConfirmClearData(false);
+
+      await persistWorkspace({
+        columns: [],
+        rows: [],
+        summary: '',
+        rawRowCount: 0,
+        issuesFixedCount: 0,
+        rawDataPreview: '',
+        silentSuccess: true,
+      });
+
+      setStatusMessage({
+        type: 'success',
+        text: `Cleared working table data${removedRowCount > 0 ? ` (${removedRowCount.toLocaleString('en-US')} rows removed)` : ''}. Your project and uploaded files remain safe, and you can restore anytime with Undo.`,
+      });
+    } catch (err) {
+      setStatusMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to clear working dataset.',
+      });
+    } finally {
+      commandLockRef.current = false;
+    }
+  };
+
   const handleDeleteProject = async () => {
     if (commandLockRef.current) return;
     commandLockRef.current = true;
@@ -1912,6 +2063,21 @@ export function ProjectWorkspace({
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>{project.status === 'completed' ? 'Reopen Active' : 'Mark Completed'}</span>
               </button>
+              {(rows.length > 0 || rawInput.trim().length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearData((v) => !v)}
+                  disabled={isSaving || isProcessing}
+                  className={`min-h-[40px] px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                    confirmClearData
+                      ? 'text-rose-800 bg-rose-50 border-rose-300'
+                      : 'text-slate-700 bg-white border-slate-300 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200'
+                  }`}
+                >
+                  <Eraser className="w-3.5 h-3.5" />
+                  <span>Clear Data</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void persistWorkspace({ status: 'archived' })}
@@ -1934,6 +2100,43 @@ export function ProjectWorkspace({
           </button>
         </div>
       </div>
+
+      {/* Inline Safe Confirmation Bar for Clearing Working Dataset */}
+      {confirmClearData && !isArchived && (
+        <div
+          role="alertdialog"
+          aria-label="Confirm clear working dataset"
+          className="rounded-xl border border-rose-200 bg-rose-50/90 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5 text-xs sm:text-sm text-rose-950">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Clear current working table data?</p>
+              <p className="text-xs text-rose-800 mt-0.5">
+                This resets the active table ({rows.length.toLocaleString('en-US')} row
+                {rows.length === 1 ? '' : 's'}) so you can start fresh. Your project and original uploaded files stay safe, and an Undo checkpoint is saved automatically.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setConfirmClearData(false)}
+              className="min-h-[34px] px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg whitespace-nowrap cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleConfirmClearWorkspaceData()}
+              disabled={isSaving}
+              className="min-h-[34px] px-3.5 py-1.5 text-xs font-medium text-white bg-rose-600 hover:bg-rose-700 rounded-lg whitespace-nowrap disabled:opacity-60 cursor-pointer"
+            >
+              {isSaving ? 'Clearing...' : 'Confirm Clear Data'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Collapsible Revision History Panel */}
       {showHistoryDrawer && !isArchived && (
@@ -2221,7 +2424,7 @@ export function ProjectWorkspace({
         isArchived={isArchived}
         files={projectFiles}
         isCleaning={isProcessing}
-        onFileExtracted={(parsed) => handleFileExtracted(parsed)}
+        onFileExtracted={(parsed, fileId) => handleFileExtracted(parsed, fileId)}
         onCleanFile={(file) => handleCleanProjectFile(file)}
         onCreateCityPinColumns={(file) => void triggerCreateCityPinColumns(file)}
         onLoadFileToEditor={(file) => {
@@ -2264,6 +2467,43 @@ export function ProjectWorkspace({
           }
         }}
       />
+
+      {/* Immediate Same-Page Unified Results: Clean + Data Analyst + Structured Data Entry */}
+      {workspaceSection === 'clean' && columns.length > 0 && rows.length > 0 && (
+        <div ref={instantResultsRef}>
+          <InstantResultsSuite
+            columns={columns}
+            rows={rows}
+            originalBaseline={originalBaseline}
+            summary={summary}
+            changes={changes}
+            rawRowCount={rawRowCount}
+            issuesFixedCount={issuesFixedCount}
+            uploadMeta={instantUploadMeta}
+            isArchived={isArchived}
+            exportingFormat={exportingFormat}
+            onCellFocus={handleCellFocus}
+            onCellChange={handleCellChange}
+            onAddEntryRecord={handleAddStructuredEntryRecord}
+            onCompareOriginalVsCleaned={() => {
+              setShowGridCompare(true);
+              setTimeout(() => {
+                gridSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 60);
+            }}
+            onJumpToFullGrid={() => {
+              setShowGridCompare(false);
+              gridSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}
+            onOpenFullAnalyst={() => {
+              setWorkspaceSection('analyst');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onDownload={(fmt) => void handleDirectDownload(fmt)}
+            onOpenExportPreview={() => setExportPreviewFormat('pdf')}
+          />
+        </div>
+      )}
 
       {isArchived && (
         <div className="p-4 sm:p-5 rounded-xl bg-slate-100 border border-slate-300 text-sm text-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

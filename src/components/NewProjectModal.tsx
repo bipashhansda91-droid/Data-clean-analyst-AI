@@ -42,6 +42,7 @@ import {
   type ProcessingProgressState,
 } from '../utils/processingRunner';
 import { ProcessingOverlay } from './ProcessingOverlay';
+import { runInstantUploadPipeline } from '../utils/instantUploadPipeline';
 
 interface NewProjectModalProps {
   user: UserProfile;
@@ -260,8 +261,32 @@ export function NewProjectModal({
           }
         }
 
+        const pipelineResult = parsedFile
+          ? await runInstantUploadPipeline({
+              fileName: parsedFile.fileName,
+              fileType: parsedFile.fileType,
+              rawText: parsedFile.extractedText || '',
+              parsedColumns: parsedFile.columns || [],
+              parsedRows: parsedFile.rows || [],
+            })
+          : null;
+
         const firestoreMode = mapWorkflowToFirestoreMode(workflow);
         const encodedDescription = encodeWorkflowDescription(workflow, description);
+
+        const initialColumns = pipelineResult?.cleaned.columns.length
+          ? pipelineResult.cleaned.columns
+          : parsedFile?.columns || [];
+        const initialRows = pipelineResult?.cleaned.rows.length
+          ? pipelineResult.cleaned.rows
+          : parsedFile?.rows || [];
+        const initialRawCount =
+          pipelineResult?.cleaned.stats.originalRows ||
+          parsedFile?.extractedRowCount ||
+          parsedFile?.rows.length ||
+          0;
+        const initialFixes = pipelineResult?.cleaned.stats.totalFixes || 0;
+        const initialSummary = pipelineResult?.combinedSummary || parsedFile?.summary || '';
 
         const projectId = await createProjectWithCreditDeduction(user, {
           idempotencyProjectId: pendingProjectIdRef.current,
@@ -269,17 +294,23 @@ export function NewProjectModal({
           description: encodedDescription,
           mode: firestoreMode,
           rawDataPreview: parsedFile?.extractedText || '',
-          columns: parsedFile?.columns || [],
-          cleanedRows: parsedFile?.rows || [],
-          rawRowCount: parsedFile?.extractedRowCount || parsedFile?.rows.length || 0,
-          cleanedRowCount: parsedFile?.rows.length || 0,
-          cleaningSummary: parsedFile?.summary || '',
+          columns: initialColumns,
+          cleanedRows: initialRows,
+          rawRowCount: initialRawCount,
+          cleanedRowCount: initialRows.length,
+          issuesFixedCount: initialFixes,
+          cleaningSummary: initialSummary,
         });
         createdProjectIdRef.current = projectId;
 
         if (parsedFile) {
           try {
-            await saveProjectFileRecord(projectId, user.uid, parsedFile, 'uploaded');
+            await saveProjectFileRecord(
+              projectId,
+              user.uid,
+              parsedFile,
+              initialRows.length > 0 ? 'cleaned' : 'uploaded'
+            );
           } catch (fileSaveErr) {
             console.warn(
               'Project created atomically, but file metadata record could not be attached:',

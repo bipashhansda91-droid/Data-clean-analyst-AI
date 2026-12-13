@@ -1081,7 +1081,7 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
                   <th className="py-3 px-3">Input Tokens/mo</th>
                   <th className="py-3 px-3">Output Tokens/mo</th>
                   <th className="py-3 px-3">Daily Files</th>
-                  <th className="py-3 px-3">Monthly Files</th>
+                  <th className="py-3 px-3">Free Total Files</th>
                   <th className="py-3 px-3">Private AI Budget ($)</th>
                   <th className="py-3 px-4 text-right">Save</th>
                 </tr>

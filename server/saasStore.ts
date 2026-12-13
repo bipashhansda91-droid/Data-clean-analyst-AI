@@ -311,12 +311,7 @@ export class SaasStore {
       dirty = true;
     }
 
-    // 2. Free plan monthly file counter reset on month rollover
-    if (existing.monthlyFilesMonthKey !== monthIst) {
-      existing.monthlyFilesMonthKey = monthIst;
-      existing.monthlyFilesUsed = 0;
-      dirty = true;
-    }
+    // 2. Free plan file allowance is a one-time total limit (3 files total — never resets monthly)
 
     // 3. Billing cycle reset & subscription expiration enforcement
     const cycleEndMs = Date.parse(existing.billingCycleEnd);
@@ -577,7 +572,7 @@ export class SaasStore {
         this.db.processedFileRequestKeys[scopedKey] = nowMs;
       }
 
-      // Verify file limit (Paid: 2/day IST; Free: 3/month)
+      // Verify file limit (Paid: 2/day IST; Free: 3 files total, not per month)
       if (paid) {
         const dailyLimit = plan.dailyFileLimit ?? 2;
         if (user.dailyFilesUsed >= dailyLimit) {
@@ -595,15 +590,15 @@ export class SaasStore {
           );
         }
       } else {
-        const monthlyLimit = plan.monthlyFileLimit ?? 3;
-        if (user.monthlyFilesUsed >= monthlyLimit) {
+        const totalFreeLimit = plan.monthlyFileLimit ?? 3;
+        if (user.monthlyFilesUsed >= totalFreeLimit) {
           throw new SaasEnforcementError(
-            `Free Plan monthly file limit reached (${user.monthlyFilesUsed}/${monthlyLimit} files this month). Upgrade to a paid plan for 2 files every day.`,
+            `Free Plan file limit reached (${user.monthlyFilesUsed}/${totalFreeLimit} files total). The Free plan includes only ${totalFreeLimit} files total (not per month). Upgrade to a paid plan for 2 files every day.`,
             429,
-            'MONTHLY_FILE_LIMIT_REACHED',
+            'FREE_FILE_LIMIT_REACHED',
             {
               monthlyFilesUsed: user.monthlyFilesUsed,
-              monthlyFilesLimit: monthlyLimit,
+              monthlyFilesLimit: totalFreeLimit,
             }
           );
         }

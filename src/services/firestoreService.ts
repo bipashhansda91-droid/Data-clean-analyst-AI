@@ -364,6 +364,7 @@ export async function createProjectWithCreditDeduction(
     cleanedRows?: Record<string, string>[];
     rawRowCount?: number;
     cleanedRowCount?: number;
+    issuesFixedCount?: number;
     cleaningSummary?: string;
   }
 ): Promise<string> {
@@ -386,6 +387,10 @@ export async function createProjectWithCreditDeduction(
   const safeCleanedRowCount = Math.max(
     0,
     Math.min(100000, Math.round(input.cleanedRowCount ?? safeRows.length))
+  );
+  const safeIssuesFixedCount = Math.max(
+    0,
+    Math.min(100000, Math.round(input.issuesFixedCount ?? 0))
   );
   const safeSummary = truncate(input.cleaningSummary || '', BLUEPRINT_LIMITS.CLEANING_SUMMARY_MAX);
 
@@ -431,7 +436,7 @@ export async function createProjectWithCreditDeduction(
         columns: safeCols,
         rawRowCount: safeRawRowCount,
         cleanedRowCount: safeCleanedRowCount,
-        issuesFixedCount: 0,
+        issuesFixedCount: safeIssuesFixedCount,
         rawDataPreview: cleanPreview,
         cleanedRows: safeRows,
         cleaningSummary: safeSummary,
