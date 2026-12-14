@@ -1,13 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
-import { Check, Copy, Gift, Link2, Mail, Share2, ShieldCheck, Users } from 'lucide-react';
+import { Check, Copy, FileCheck2, Gift, Link2, Mail, Share2, ShieldCheck, Users } from 'lucide-react';
 import { auth, db } from '../firebase';
 import { redeemReferralCode } from '../services/firestoreService';
+import { linkReferralOnServer } from '../services/saasService';
+import type { UserBillingSnapshot } from '../shared/saasPlans';
 import type { AuditLog, ReferralRecord, UserProfile } from '../types';
 
 interface ReferralsViewProps {
   user: UserProfile;
   earnedReferrals: ReferralRecord[];
+  billing?: UserBillingSnapshot | null;
+  onBillingUpdated?: () => Promise<void> | void;
 }
 
 function formatDate(ts: ReferralRecord['createdAt']): string {
@@ -19,7 +23,12 @@ function formatDate(ts: ReferralRecord['createdAt']): string {
   });
 }
 
-export function ReferralsView({ user, earnedReferrals }: ReferralsViewProps) {
+export function ReferralsView({
+  user,
+  earnedReferrals,
+  billing = null,
+  onBillingUpdated,
+}: ReferralsViewProps) {
   const [copiedField, setCopiedField] = useState<'code' | 'link' | null>(null);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [redeemInput, setRedeemInput] = useState('');
@@ -110,8 +119,14 @@ export function ReferralsView({ user, earnedReferrals }: ReferralsViewProps) {
     setIsRedeeming(true);
     try {
       const res = await redeemReferralCode(user, redeemInput);
+      try {
+        await linkReferralOnServer(res.referrerUid);
+        await onBillingUpdated?.();
+      } catch {
+        // Firestore link succeeded; server sync retries automatically on next session load
+      }
       setRedeemSuccess(
-        `Verified code ${res.code}. +2 project credits were securely awarded to ${res.referrerName}.`
+        `Verified code ${res.code} from ${res.referrerName}. Once you process 2 files, ${res.referrerName} will automatically receive +1 bonus file (one-time).`
       );
       setRedeemInput('');
     } catch (err) {
@@ -146,11 +161,12 @@ export function ReferralsView({ user, earnedReferrals }: ReferralsViewProps) {
             </div>
             <div>
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-                Referral Program
+                Refer a Friend &amp; Earn +1 Bonus File
               </h1>
               <p className="mt-1 text-sm text-indigo-100">
-                Invite colleagues to Smart DataClean AI. Every verified new account awards{' '}
-                <strong className="text-white">+2 project credits</strong> atomically via Cloud Firestore.
+                Share your referral code with a friend. When your referred friend processes{' '}
+                <strong className="text-white">2 files</strong>, you automatically receive{' '}
+                <strong className="text-white">+1 bonus file (one-time per friend)</strong> directly on your account.
               </p>
             </div>
           </div>
@@ -167,36 +183,46 @@ export function ReferralsView({ user, earnedReferrals }: ReferralsViewProps) {
       </div>
 
       {/* Top Metrics Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-indigo-100 rounded-2xl p-5 shadow-2xs">
           <div className="flex items-center justify-between">
-            <p className="text-xs font-medium text-slate-500">Verified Referrals</p>
+            <p className="text-xs font-medium text-slate-500">Invited Friends</p>
             <Users className="w-4 h-4 text-indigo-600" />
           </div>
           <p className="mt-2 text-2xl font-extrabold font-mono tabular-nums text-slate-900">
             {user.referralCount}
           </p>
-          <p className="mt-1 text-xs text-slate-500">Unique accounts verified</p>
+          <p className="mt-1 text-xs text-slate-500">Verified referral signups</p>
         </div>
         <div className="bg-white border border-indigo-100 rounded-2xl p-5 shadow-2xs">
           <div className="flex items-center justify-between">
-            <p className="text-xs font-medium text-slate-500">Bonus Credits Earned</p>
+            <p className="text-xs font-medium text-slate-500">Qualified Friends (2+ Files)</p>
+            <FileCheck2 className="w-4 h-4 text-blue-600" />
+          </div>
+          <p className="mt-2 text-2xl font-extrabold font-mono tabular-nums text-slate-900">
+            {billing?.qualifiedReferralsCount ?? 0}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">Completed 2 processed files</p>
+        </div>
+        <div className="bg-white border border-indigo-100 rounded-2xl p-5 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-medium text-slate-500">Bonus Files Earned</p>
             <Gift className="w-4 h-4 text-emerald-600" />
           </div>
           <p className="mt-2 text-2xl font-extrabold font-mono tabular-nums text-emerald-700">
-            +{user.referralCount * 2}
+            +{billing?.referralBonusFilesEarned ?? 0}
           </p>
-          <p className="mt-1 text-xs text-slate-500">2 credits per verified referral</p>
+          <p className="mt-1 text-xs text-slate-500">+1 file one-time per qualified friend</p>
         </div>
         <div className="bg-white border border-indigo-100 rounded-2xl p-5 shadow-2xs">
           <div className="flex items-center justify-between">
-            <p className="text-xs font-medium text-slate-500">Available Project Credits</p>
-            <ShieldCheck className="w-4 h-4 text-blue-600" />
+            <p className="text-xs font-medium text-slate-500">Available Bonus Files</p>
+            <ShieldCheck className="w-4 h-4 text-indigo-600" />
           </div>
           <p className="mt-2 text-2xl font-extrabold font-mono tabular-nums text-indigo-700">
-            {user.credits}
+            {billing?.bonusFilesRemaining ?? 0}
           </p>
-          <p className="mt-1 text-xs text-slate-500">Ready for new AI projects</p>
+          <p className="mt-1 text-xs text-slate-500">Auto-used after plan allowance</p>
         </div>
       </div>
 
@@ -210,7 +236,7 @@ export function ReferralsView({ user, earnedReferrals }: ReferralsViewProps) {
               <h2 className="text-base font-bold text-slate-900">Your Referral Invite</h2>
             </div>
             <p className="mt-2 text-sm text-slate-600">
-              Send your unique code or invite link. When a new user verifies your code, Firestore atomically credits +2 project credits to your balance.
+              Send your unique code or invite link. When a referred friend uses <strong>2 files</strong>, our backend automatically grants <strong>+1 bonus file</strong> to your account (one-time per friend).
             </p>
 
             <div className="mt-5 space-y-4">
@@ -315,16 +341,19 @@ export function ReferralsView({ user, earnedReferrals }: ReferralsViewProps) {
         {/* Redeem a Referral Code */}
         <div className="bg-white border border-indigo-100 rounded-2xl p-6 shadow-2xs flex flex-col justify-between">
           <div>
-            <h2 className="text-base font-bold text-slate-900">Redeem a Colleague&apos;s Code</h2>
+            <h2 className="text-base font-bold text-slate-900">Redeem a Friend&apos;s Code</h2>
             <p className="mt-2 text-sm text-slate-600">
-              Were you invited to Smart DataClean AI by someone else? Enter their code once to verify the referral and grant them +2 project credits.
+              Invited by a friend? Enter their code once. As soon as you process <strong>2 files</strong>, your friend automatically receives <strong>+1 bonus file (one-time)</strong>.
             </p>
 
             {user.referredBy ? (
-              <div className="mt-6 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-900">
-                <p className="font-semibold">Referral Verified</p>
-                <p className="mt-1 text-emerald-800">
-                  Your account has already redeemed a referral code. Each account can verify a referral at most once to prevent duplicate rewards.
+              <div className="mt-6 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-900 space-y-2">
+                <p className="font-semibold">Referral Linked &amp; Verified</p>
+                <p className="text-emerald-800">
+                  Your account is linked to your referrer.{' '}
+                  {billing?.referralRewardGranted
+                    ? 'You have processed 2+ files — your friend has already received their +1 one-time bonus file!'
+                    : `Progress toward unlocking your friend's +1 bonus file: ${billing?.referralFilesProgress ?? 0} / 2 files processed.`}
                 </p>
               </div>
             ) : (
@@ -374,7 +403,7 @@ export function ReferralsView({ user, earnedReferrals }: ReferralsViewProps) {
           </div>
 
           <div className="mt-6 pt-4 border-t border-slate-100 text-xs text-slate-500">
-            Reward rule: credits are awarded strictly after real backend verification. Self-referrals (<span className="font-mono">{user.referralCode}</span>) are automatically blocked.
+            One-time reward rule: your referrer receives +1 bonus file strictly once after you process 2 files. Self-referrals (<span className="font-mono">{user.referralCode}</span>) are automatically blocked.
           </div>
         </div>
       </div>
@@ -385,7 +414,7 @@ export function ReferralsView({ user, earnedReferrals }: ReferralsViewProps) {
           <div>
             <h2 className="text-base font-bold text-slate-900">Your Verified Referrals</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Immutable ledger of colleagues who signed up with your code
+              Immutable ledger of friends who signed up with your referral code
             </p>
           </div>
           <span className="text-xs font-mono tabular-nums text-slate-500">
@@ -397,7 +426,7 @@ export function ReferralsView({ user, earnedReferrals }: ReferralsViewProps) {
           <div className="px-6 py-12 text-center">
             <p className="text-sm font-semibold text-slate-900">No verified referrals yet</p>
             <p className="mt-1 text-sm text-slate-500 max-w-md mx-auto">
-              Copy your referral link above and share it with a teammate. As soon as they redeem your code, +2 credits will appear here automatically.
+              Copy your referral link above and share it with a friend. When they use 2 files, you receive +1 bonus file automatically (one-time per friend).
             </p>
           </div>
         ) : (

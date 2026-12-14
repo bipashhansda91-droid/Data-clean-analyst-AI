@@ -10,9 +10,13 @@ import {
   getKolkataDateKey,
   getKolkataMonthKey,
   getNextKolkataMidnightIso,
+  isDayPassPlan,
   isPaidPlan,
   normalizePlanId,
+  PAY_PER_FILE_PRICE_USD,
   PLAN_ORDER,
+  REFERRAL_ONE_TIME_BONUS_FILES,
+  REFERRAL_REQUIRED_FRIEND_FILES,
   type AdminAuditRecord,
   type AdminBudgetAlert,
   type AdminDashboardSnapshot,
@@ -22,6 +26,11 @@ import {
   type AdminSubscriptionRecord,
   type AdminUserRecord,
   type BudgetAlertLevel,
+  type PayPerFileChangeItem,
+  type PayPerFileJobDetail,
+  type PayPerFileJobSummary,
+  type PayPerFilePaymentStatus,
+  type PayPerFileProcessingStatus,
   type PublicPaymentRecord,
   type PublicPlanConfig,
   type PublicUsageRecord,
@@ -31,6 +40,7 @@ import {
 } from '../src/shared/saasPlans.ts';
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'bipashhansda91@gmail.com';
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
 interface StoredUser {
@@ -53,6 +63,13 @@ interface StoredUser {
   totalFilesProcessed: number;
   monthlyAiCostUsd: number;
   totalAiCostUsd: number;
+  /** Referral tracking & one-time +1 bonus file reward when referred friend uses 2 files */
+  referredByUid: string;
+  referralRewardGranted: boolean;
+  bonusFilesRemaining: number;
+  bonusFilesUsed: number;
+  referralBonusFilesEarned: number;
+  qualifiedReferralsCount: number;
   stripeCustomerId: string;
   stripeSubscriptionId: string;
   createdAt: string;
@@ -75,6 +92,46 @@ interface StoredUsageRecord {
   createdAt: string;
 }
 
+interface StoredPayPerFileJob {
+  id: string;
+  uid: string;
+  email: string;
+  fileName: string;
+  fileType: 'csv' | 'xlsx';
+  fileSize: number;
+  priceUsd: number;
+  currency: string;
+  paymentStatus: PayPerFilePaymentStatus;
+  processingStatus: PayPerFileProcessingStatus;
+  creditConsumed: boolean;
+  stripeSessionId: string;
+  stripePaymentIntentId: string;
+  webhookEventId: string;
+  rawCsvText: string;
+  originalColumns: string[];
+  originalRows: Record<string, string>[];
+  cleanedColumns: string[];
+  cleanedRows: Record<string, string>[];
+  cleaningSummary: string;
+  analysisInsights: string[];
+  changes: PayPerFileChangeItem[];
+  stats: {
+    originalRows: number;
+    cleanedRows: number;
+    duplicatesRemoved: number;
+    fieldsNormalized: number;
+    missingFlagged: number;
+  };
+  qualityScoreBefore: number;
+  qualityScoreAfter: number;
+  linkedProjectId: string;
+  lastError: string;
+  paidAt: string | null;
+  processedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 interface SaasDatabaseSchema {
   version: number;
   aiProcessingGloballyPaused: boolean;
@@ -87,6 +144,7 @@ interface SaasDatabaseSchema {
   auditLogs: AdminAuditRecord[];
   processedWebhookEvents: Record<string, string>;
   processedFileRequestKeys: Record<string, number>;
+  payPerFileJobs: Record<string, StoredPayPerFileJob>;
 }
 
 export class SaasEnforcementError extends Error {
@@ -111,6 +169,10 @@ export class SaasEnforcementError extends Error {
 function cloneDefaultPlans(): Record<SaasPlanId, AdminPlanConfig> {
   return {
     free: { ...DEFAULT_ADMIN_PLANS.free, features: [...DEFAULT_ADMIN_PLANS.free.features] },
+    day_pass: {
+      ...DEFAULT_ADMIN_PLANS.day_pass,
+      features: [...DEFAULT_ADMIN_PLANS.day_pass.features],
+    },
     small: { ...DEFAULT_ADMIN_PLANS.small, features: [...DEFAULT_ADMIN_PLANS.small.features] },
     medium: { ...DEFAULT_ADMIN_PLANS.medium, features: [...DEFAULT_ADMIN_PLANS.medium.features] },
     long: { ...DEFAULT_ADMIN_PLANS.long, features: [...DEFAULT_ADMIN_PLANS.long.features] },
@@ -123,7 +185,7 @@ function cloneDefaultPlans(): Record<SaasPlanId, AdminPlanConfig> {
 
 function createEmptyDb(): SaasDatabaseSchema {
   return {
-    version: 1,
+    version: 3,
     aiProcessingGloballyPaused: false,
     plans: cloneDefaultPlans(),
     users: {},
@@ -134,6 +196,7 @@ function createEmptyDb(): SaasDatabaseSchema {
     auditLogs: [],
     processedWebhookEvents: {},
     processedFileRequestKeys: {},
+    payPerFileJobs: {},
   };
 }
 
@@ -162,6 +225,8 @@ export class SaasStore {
         const parsed = JSON.parse(raw) as Partial<SaasDatabaseSchema>;
         const defaults = createEmptyDb();
         const mergedPlans = cloneDefaultPlans();
+        const persistedVersion = Number(parsed.version || 1);
+
         if (parsed.plans) {
           for (const planId of PLAN_ORDER) {
             if (parsed.plans[planId]) {
@@ -169,15 +234,52 @@ export class SaasStore {
                 ...mergedPlans[planId],
                 ...parsed.plans[planId],
                 id: planId,
+                billingInterval:
+                  parsed.plans[planId].billingInterval ||
+                  DEFAULT_ADMIN_PLANS[planId].billingInterval,
               };
             }
           }
         }
+
+        // Migrate v1/v2 persisted stores cleanly to v3:
+        // - Free plan: 1 file total (down from 3)
+        // - Pay Per File ($5 one-time per file) synced
+        if (persistedVersion < 3) {
+          mergedPlans.free = {
+            ...mergedPlans.free,
+            monthlyFileLimit: DEFAULT_ADMIN_PLANS.free.monthlyFileLimit,
+            billingInterval: 'free',
+            tagline: DEFAULT_ADMIN_PLANS.free.tagline,
+            features: [...DEFAULT_ADMIN_PLANS.free.features],
+          };
+          mergedPlans.day_pass = {
+            ...DEFAULT_ADMIN_PLANS.day_pass,
+            features: [...DEFAULT_ADMIN_PLANS.day_pass.features],
+          };
+        }
+
+        const normalizedUsers: Record<string, StoredUser> = {};
+        if (parsed.users) {
+          for (const [uid, u] of Object.entries(parsed.users)) {
+            normalizedUsers[uid] = {
+              ...u,
+              referredByUid: typeof u.referredByUid === 'string' ? u.referredByUid : '',
+              referralRewardGranted: Boolean(u.referralRewardGranted),
+              bonusFilesRemaining: Math.max(0, Number(u.bonusFilesRemaining) || 0),
+              bonusFilesUsed: Math.max(0, Number(u.bonusFilesUsed) || 0),
+              referralBonusFilesEarned: Math.max(0, Number(u.referralBonusFilesEarned) || 0),
+              qualifiedReferralsCount: Math.max(0, Number(u.qualifiedReferralsCount) || 0),
+            };
+          }
+        }
+
         return {
           ...defaults,
           ...parsed,
+          version: 3,
           plans: mergedPlans,
-          users: parsed.users || {},
+          users: normalizedUsers,
           subscriptions: parsed.subscriptions || {},
           payments: Array.isArray(parsed.payments) ? parsed.payments : [],
           usageRecords: Array.isArray(parsed.usageRecords) ? parsed.usageRecords : [],
@@ -185,6 +287,7 @@ export class SaasStore {
           auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
           processedWebhookEvents: parsed.processedWebhookEvents || {},
           processedFileRequestKeys: parsed.processedFileRequestKeys || {},
+          payPerFileJobs: parsed.payPerFileJobs || {},
         };
       }
     } catch (err) {
@@ -264,6 +367,12 @@ export class SaasStore {
         totalFilesProcessed: 0,
         monthlyAiCostUsd: 0,
         totalAiCostUsd: 0,
+        referredByUid: '',
+        referralRewardGranted: false,
+        bonusFilesRemaining: 0,
+        bonusFilesUsed: 0,
+        referralBonusFilesEarned: 0,
+        qualifiedReferralsCount: 0,
         stripeCustomerId: '',
         stripeSubscriptionId: '',
         createdAt: nowIso,
@@ -291,6 +400,30 @@ export class SaasStore {
     }
 
     let dirty = false;
+    if (typeof existing.referredByUid !== 'string') {
+      existing.referredByUid = '';
+      dirty = true;
+    }
+    if (typeof existing.referralRewardGranted !== 'boolean') {
+      existing.referralRewardGranted = false;
+      dirty = true;
+    }
+    if (!Number.isFinite(existing.bonusFilesRemaining)) {
+      existing.bonusFilesRemaining = 0;
+      dirty = true;
+    }
+    if (!Number.isFinite(existing.bonusFilesUsed)) {
+      existing.bonusFilesUsed = 0;
+      dirty = true;
+    }
+    if (!Number.isFinite(existing.referralBonusFilesEarned)) {
+      existing.referralBonusFilesEarned = 0;
+      dirty = true;
+    }
+    if (!Number.isFinite(existing.qualifiedReferralsCount)) {
+      existing.qualifiedReferralsCount = 0;
+      dirty = true;
+    }
     if (normalizedEmail && existing.email !== normalizedEmail) {
       existing.email = normalizedEmail;
       dirty = true;
@@ -311,12 +444,31 @@ export class SaasStore {
       dirty = true;
     }
 
-    // 2. Free plan file allowance is a one-time total limit (3 files total — never resets monthly)
+    // 2. Free plan file allowance is a one-time total limit (1 file total — never resets monthly)
 
-    // 3. Billing cycle reset & subscription expiration enforcement
+    // 3. Billing cycle reset & subscription / Day Pass expiration enforcement
     const cycleEndMs = Date.parse(existing.billingCycleEnd);
     if (Number.isFinite(cycleEndMs) && now.getTime() >= cycleEndMs) {
-      if (isPaidPlan(existing.planId) && (existing.cancelAtPeriodEnd || existing.subscriptionStatus === 'canceled' || existing.subscriptionStatus === 'past_due')) {
+      if (isDayPassPlan(existing.planId)) {
+        // $5 Day Pass is a one-time 24-hour pass -> cleanly transition back to Free plan on expiry
+        existing.planId = 'free';
+        existing.subscriptionStatus = 'active';
+        existing.cancelAtPeriodEnd = false;
+        existing.dailyFilesUsed = 0;
+        const sub = this.db.subscriptions[existing.uid];
+        if (sub) {
+          sub.planId = 'free';
+          sub.status = 'expired';
+          sub.monthlyPriceUsd = 0;
+          sub.cancelAtPeriodEnd = false;
+          sub.updatedAt = nowIso;
+        }
+      } else if (
+        isPaidPlan(existing.planId) &&
+        (existing.cancelAtPeriodEnd ||
+          existing.subscriptionStatus === 'canceled' ||
+          existing.subscriptionStatus === 'past_due')
+      ) {
         // Subscription expired at period end -> transition cleanly to Free plan
         existing.planId = 'free';
         existing.subscriptionStatus = 'expired';
@@ -438,11 +590,13 @@ export class SaasStore {
       const inputRemaining = Math.max(0, plan.monthlyInputTokens - user.monthlyInputTokensUsed);
       const outputRemaining = Math.max(0, plan.monthlyOutputTokens - user.monthlyOutputTokensUsed);
 
-      const dailyLimit = paid ? (plan.dailyFileLimit ?? 2) : null;
+      const dailyLimit = paid
+        ? (plan.dailyFileLimit ?? (isDayPassPlan(user.planId) ? 1 : 2))
+        : null;
       const dailyRemaining =
         dailyLimit !== null ? Math.max(0, dailyLimit - user.dailyFilesUsed) : null;
 
-      const monthlyFilesLimit = paid ? null : (plan.monthlyFileLimit ?? 3);
+      const monthlyFilesLimit = paid ? null : (plan.monthlyFileLimit ?? 1);
       const monthlyFilesRemaining =
         monthlyFilesLimit !== null
           ? Math.max(0, monthlyFilesLimit - user.monthlyFilesUsed)
@@ -473,6 +627,8 @@ export class SaasStore {
           currency: p.currency,
           status: p.status,
           eventType: p.eventType,
+          ...(p.jobId ? { jobId: p.jobId } : {}),
+          ...(p.fileName ? { fileName: p.fileName } : {}),
           createdAt: p.createdAt,
         }));
 
@@ -485,6 +641,7 @@ export class SaasStore {
         planId: user.planId,
         planName: plan.name,
         monthlyPriceUsd: plan.monthlyPriceUsd,
+        billingInterval: plan.billingInterval,
         subscriptionStatus: user.subscriptionStatus,
         cancelAtPeriodEnd: user.cancelAtPeriodEnd,
         billingCycleStart: user.billingCycleStart,
@@ -504,6 +661,12 @@ export class SaasStore {
         monthlyFilesLimit,
         monthlyFilesUsed: user.monthlyFilesUsed,
         monthlyFilesRemaining,
+        bonusFilesRemaining: user.bonusFilesRemaining,
+        referralBonusFilesEarned: user.referralBonusFilesEarned,
+        qualifiedReferralsCount: user.qualifiedReferralsCount,
+        referredByLinked: Boolean(user.referredByUid),
+        referralFilesProgress: Math.min(REFERRAL_REQUIRED_FRIEND_FILES, user.totalFilesProcessed),
+        referralRewardGranted: user.referralRewardGranted,
         paymentProviderConfigured: this.isPaymentProviderConfigured(),
         aiGloballyPaused: this.db.aiProcessingGloballyPaused || plan.aiProcessingPaused,
         recentUsage,
@@ -513,13 +676,113 @@ export class SaasStore {
   }
 
   /**
+   * Awards +1 one-time bonus file to the referrer once their referred friend
+   * has processed at least 2 files. Strictly idempotent (never awards twice per friend).
+   */
+  private maybeGrantReferralBonusInternal(referee: StoredUser, now: Date): boolean {
+    if (
+      !referee.referredByUid ||
+      referee.referredByUid === referee.uid ||
+      referee.referralRewardGranted ||
+      referee.totalFilesProcessed < REFERRAL_REQUIRED_FRIEND_FILES
+    ) {
+      return false;
+    }
+
+    const referrer = this.ensureUserRecordInternal({ uid: referee.referredByUid }, now);
+    referee.referralRewardGranted = true;
+    referrer.bonusFilesRemaining += REFERRAL_ONE_TIME_BONUS_FILES;
+    referrer.referralBonusFilesEarned += REFERRAL_ONE_TIME_BONUS_FILES;
+    referrer.qualifiedReferralsCount += 1;
+    referrer.updatedAt = now.toISOString();
+
+    this.recordAdminAuditInternal(
+      { uid: referee.uid, email: referee.email || 'referee' },
+      'referral_bonus_granted',
+      referrer.uid,
+      `Granted +${REFERRAL_ONE_TIME_BONUS_FILES} one-time bonus file to ${referrer.email || referrer.uid} after referred friend used ${referee.totalFilesProcessed} files`
+    );
+    return true;
+  }
+
+  /**
+   * Links a verified user to their referrer UID on the backend so that once
+   * the referred friend uses 2 files, the referrer automatically receives +1 bonus file (one-time).
+   */
+  async linkReferral(
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
+    referrerUidRaw: string,
+    now: Date = new Date()
+  ): Promise<{
+    linked: boolean;
+    alreadyLinked: boolean;
+    rewardGranted: boolean;
+    filesProgress: number;
+    requiredFiles: number;
+  }> {
+    return this.withLock(() => {
+      const referrerUid = String(referrerUidRaw || '').trim();
+      if (!referrerUid || referrerUid.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(referrerUid)) {
+        throw new SaasEnforcementError(
+          'Invalid referrer identifier.',
+          400,
+          'INVALID_REFERRER_UID'
+        );
+      }
+      if (referrerUid === authUser.uid) {
+        throw new SaasEnforcementError(
+          'Self-referrals are not permitted.',
+          400,
+          'SELF_REFERRAL_BLOCKED'
+        );
+      }
+
+      const user = this.ensureUserRecordInternal(authUser, now);
+
+      if (user.referredByUid) {
+        if (user.referredByUid === referrerUid) {
+          const grantedNow = this.maybeGrantReferralBonusInternal(user, now);
+          if (grantedNow) {
+            this.persistToDisk();
+          }
+          return {
+            linked: true,
+            alreadyLinked: true,
+            rewardGranted: user.referralRewardGranted,
+            filesProgress: Math.min(REFERRAL_REQUIRED_FRIEND_FILES, user.totalFilesProcessed),
+            requiredFiles: REFERRAL_REQUIRED_FRIEND_FILES,
+          };
+        }
+        throw new SaasEnforcementError(
+          'A referral has already been linked to this account.',
+          409,
+          'REFERRAL_ALREADY_LINKED'
+        );
+      }
+
+      user.referredByUid = referrerUid;
+      user.updatedAt = now.toISOString();
+      this.maybeGrantReferralBonusInternal(user, now);
+      this.persistToDisk();
+
+      return {
+        linked: true,
+        alreadyLinked: false,
+        rewardGranted: user.referralRewardGranted,
+        filesProgress: Math.min(REFERRAL_REQUIRED_FRIEND_FILES, user.totalFilesProcessed),
+        requiredFiles: REFERRAL_REQUIRED_FRIEND_FILES,
+      };
+    });
+  }
+
+  /**
    * Authoritative backend pre-flight verification + atomic file credit consumption.
    * Enforces:
    *  1. Active non-suspended account
    *  2. Active subscription
-   *  3. Paid daily file limit (2/day resetting 12:00 AM Asia/Kolkata) OR Free monthly limit (3/month)
-   *  4. Monthly input token balance > 0
-   *  5. Monthly output token balance > 0
+   *  3. Free plan = 1 file total (not per month), Day Pass ($5/day) = 1 file/day, Monthly Paid = 2 files/day (resets 12:00 AM IST)
+   *  4. Automatic fallback to earned Referral Bonus Files (+1 one-time when referred friend uses 2 files)
+   *  5. Monthly input & output token balances > 0
    *  6. Duplicate rapid request prevention
    */
   async verifyAndConsumeFileAllowance(
@@ -530,7 +793,7 @@ export class SaasStore {
       requestIdempotencyKey?: string;
     },
     now: Date = new Date()
-  ): Promise<{ usageId: string; planId: SaasPlanId }> {
+  ): Promise<{ usageId: string; planId: SaasPlanId; usedBonusFile: boolean }> {
     return this.withLock(() => {
       const user = this.ensureUserRecordInternal(authUser, now);
 
@@ -572,35 +835,49 @@ export class SaasStore {
         this.db.processedFileRequestKeys[scopedKey] = nowMs;
       }
 
-      // Verify file limit (Paid: 2/day IST; Free: 3 files total, not per month)
+      // Verify file limit (Free: 1 total; Day Pass: 1/day; Monthly Paid: 2/day IST; fallback to earned Referral Bonus Files)
+      let useBonusFile = false;
       if (paid) {
-        const dailyLimit = plan.dailyFileLimit ?? 2;
+        const dailyLimit = plan.dailyFileLimit ?? (isDayPassPlan(user.planId) ? 1 : 2);
         if (user.dailyFilesUsed >= dailyLimit) {
-          const nextReset = getNextKolkataMidnightIso(now);
-          throw new SaasEnforcementError(
-            `Daily file limit reached (${user.dailyFilesUsed}/${dailyLimit} files used today). Your 2 daily file credits will reset at 12:00 AM Asia/Kolkata.`,
-            429,
-            'DAILY_FILE_LIMIT_REACHED',
-            {
-              dailyFilesUsed: user.dailyFilesUsed,
-              dailyFilesLimit: dailyLimit,
-              nextDailyResetAt: nextReset,
-              timezone: 'Asia/Kolkata',
-            }
-          );
+          if (user.bonusFilesRemaining > 0) {
+            useBonusFile = true;
+          } else {
+            const nextReset = getNextKolkataMidnightIso(now);
+            const resetMsg = isDayPassPlan(user.planId)
+              ? `Day Pass file limit reached (${user.dailyFilesUsed}/${dailyLimit} file used today). Buy another $5 Day Pass or upgrade to a monthly plan for 2 files/day.`
+              : `Daily file limit reached (${user.dailyFilesUsed}/${dailyLimit} files used today). Your ${dailyLimit} daily file credits will reset at 12:00 AM Asia/Kolkata.`;
+            throw new SaasEnforcementError(
+              resetMsg,
+              429,
+              'DAILY_FILE_LIMIT_REACHED',
+              {
+                dailyFilesUsed: user.dailyFilesUsed,
+                dailyFilesLimit: dailyLimit,
+                bonusFilesRemaining: user.bonusFilesRemaining,
+                nextDailyResetAt: nextReset,
+                timezone: 'Asia/Kolkata',
+              }
+            );
+          }
         }
       } else {
-        const totalFreeLimit = plan.monthlyFileLimit ?? 3;
+        const totalFreeLimit = plan.monthlyFileLimit ?? 1;
         if (user.monthlyFilesUsed >= totalFreeLimit) {
-          throw new SaasEnforcementError(
-            `Free Plan file limit reached (${user.monthlyFilesUsed}/${totalFreeLimit} files total). The Free plan includes only ${totalFreeLimit} files total (not per month). Upgrade to a paid plan for 2 files every day.`,
-            429,
-            'FREE_FILE_LIMIT_REACHED',
-            {
-              monthlyFilesUsed: user.monthlyFilesUsed,
-              monthlyFilesLimit: totalFreeLimit,
-            }
-          );
+          if (user.bonusFilesRemaining > 0) {
+            useBonusFile = true;
+          } else {
+            throw new SaasEnforcementError(
+              `Free Plan file limit reached (${user.monthlyFilesUsed}/${totalFreeLimit} file total). Buy a $5 Day Pass for 1 file today, upgrade to a monthly plan for 2 files/day, or refer a friend (when they use 2 files, you receive +1 bonus file).`,
+              429,
+              'FREE_FILE_LIMIT_REACHED',
+              {
+                monthlyFilesUsed: user.monthlyFilesUsed,
+                monthlyFilesLimit: totalFreeLimit,
+                bonusFilesRemaining: user.bonusFilesRemaining,
+              }
+            );
+          }
         }
       }
 
@@ -622,13 +899,19 @@ export class SaasStore {
       }
 
       // Atomically count file when processing successfully starts
-      if (paid) {
+      if (useBonusFile) {
+        user.bonusFilesRemaining = Math.max(0, user.bonusFilesRemaining - 1);
+        user.bonusFilesUsed += 1;
+      } else if (paid) {
         user.dailyFilesUsed += 1;
       } else {
         user.monthlyFilesUsed += 1;
       }
       user.totalFilesProcessed += 1;
       user.updatedAt = now.toISOString();
+
+      // Check referral qualification: when a referred friend uses 2 files, award +1 bonus file to referrer (one-time)
+      this.maybeGrantReferralBonusInternal(user, now);
 
       const usageId = makeId('usg');
       this.db.usageRecords.unshift({
@@ -640,7 +923,7 @@ export class SaasStore {
         fileName: params.fileName.slice(0, 200),
         fileType: params.fileType.slice(0, 32),
         status: 'started',
-        model: 'parser',
+        model: useBonusFile ? 'parser_bonus_file' : 'parser',
         inputTokens: 0,
         outputTokens: 0,
         costUsd: 0,
@@ -651,7 +934,7 @@ export class SaasStore {
       }
 
       this.persistToDisk();
-      return { usageId, planId: user.planId };
+      return { usageId, planId: user.planId, usedBonusFile: useBonusFile };
     });
   }
 
@@ -1032,8 +1315,9 @@ export class SaasStore {
     const configuredPriceId = process.env[envPriceKey]?.trim();
 
     const baseUrl = params.appBaseUrl.replace(/\/+$/, '');
+    const dayPass = isDayPassPlan(planId);
     const form = new URLSearchParams();
-    form.set('mode', 'subscription');
+    form.set('mode', dayPass ? 'payment' : 'subscription');
     form.set('success_url', `${baseUrl}/?checkout=success&plan=${planId}&session_id={CHECKOUT_SESSION_ID}`);
     form.set('cancel_url', `${baseUrl}/?checkout=canceled&plan=${planId}`);
     form.set('client_reference_id', user.uid);
@@ -1042,8 +1326,13 @@ export class SaasStore {
     }
     form.set('metadata[uid]', user.uid);
     form.set('metadata[planId]', planId);
-    form.set('subscription_data[metadata][uid]', user.uid);
-    form.set('subscription_data[metadata][planId]', planId);
+    if (dayPass) {
+      form.set('payment_intent_data[metadata][uid]', user.uid);
+      form.set('payment_intent_data[metadata][planId]', planId);
+    } else {
+      form.set('subscription_data[metadata][uid]', user.uid);
+      form.set('subscription_data[metadata][planId]', planId);
+    }
 
     if (configuredPriceId) {
       form.set('line_items[0][price]', configuredPriceId);
@@ -1051,11 +1340,20 @@ export class SaasStore {
     } else {
       form.set('line_items[0][price_data][currency]', 'usd');
       form.set('line_items[0][price_data][unit_amount]', String(Math.round(plan.monthlyPriceUsd * 100)));
-      form.set('line_items[0][price_data][recurring][interval]', 'month');
-      form.set('line_items[0][price_data][product_data][name]', `Data Clean AI — ${plan.name} Plan`);
+      if (!dayPass) {
+        form.set('line_items[0][price_data][recurring][interval]', 'month');
+      }
+      form.set(
+        'line_items[0][price_data][product_data][name]',
+        dayPass
+          ? `Data Clean AI — ${plan.name} ($${plan.monthlyPriceUsd} / 1 File Per-Day Pass)`
+          : `Data Clean AI — ${plan.name} Plan`
+      );
       form.set(
         'line_items[0][price_data][product_data][description]',
-        `${plan.monthlyInputTokens.toLocaleString()} Input Tokens · ${plan.monthlyOutputTokens.toLocaleString()} Output Tokens · ${plan.dailyFileLimit} files/day`
+        dayPass
+          ? `1 File Per-Day Buy Option · Valid for 24 hours · ${plan.monthlyInputTokens.toLocaleString()} Input / ${plan.monthlyOutputTokens.toLocaleString()} Output Tokens`
+          : `${plan.monthlyInputTokens.toLocaleString()} Input Tokens · ${plan.monthlyOutputTokens.toLocaleString()} Output Tokens · ${plan.dailyFileLimit} files/day`
       );
       form.set('line_items[0][quantity]', '1');
     }
@@ -1190,20 +1488,109 @@ export class SaasStore {
       let actionSummary = 'ignored';
 
       if (targetUser) {
-        if (event.type === 'checkout.session.completed') {
+        const isPayPerFileWebhook =
+          metadata.paymentType === 'pay_per_file' && typeof metadata.jobId === 'string' && metadata.jobId.trim().length > 0;
+
+        if (isPayPerFileWebhook) {
+          const job = this.db.payPerFileJobs[metadata.jobId.trim()];
+          if (job && job.uid === targetUser.uid) {
+            if (event.type === 'checkout.session.completed') {
+              const paymentStatus = String(obj.payment_status || '');
+              const amountTotalCents =
+                typeof obj.amount_total === 'number' ? obj.amount_total : PAY_PER_FILE_PRICE_USD * 100;
+              const amountUsd = Number((amountTotalCents / 100).toFixed(2));
+              if (paymentStatus === 'paid' && amountTotalCents >= PAY_PER_FILE_PRICE_USD * 100) {
+                if (job.paymentStatus === 'paid') {
+                  actionSummary = `duplicate_pay_per_file_${job.id}`;
+                } else {
+                  job.paymentStatus = 'paid';
+                  if (job.processingStatus === 'locked' || job.processingStatus === 'failed') {
+                    job.processingStatus = 'unlocked';
+                  }
+                  job.paidAt = nowIso;
+                  job.webhookEventId = event.id;
+                  if (typeof obj.id === 'string' && obj.id) {
+                    job.stripeSessionId = obj.id;
+                  }
+                  if (typeof obj.payment_intent === 'string' && obj.payment_intent) {
+                    job.stripePaymentIntentId = obj.payment_intent;
+                  }
+                  job.lastError = '';
+                  job.updatedAt = nowIso;
+
+                  this.db.payments.unshift({
+                    id: makeId('pay'),
+                    uid: targetUser.uid,
+                    email: targetUser.email,
+                    planId: 'day_pass',
+                    planName: 'Pay Per File ($5/file)',
+                    amountUsd,
+                    currency: String(obj.currency || 'usd').toUpperCase(),
+                    status: 'succeeded',
+                    eventType: event.type,
+                    jobId: job.id,
+                    fileName: job.fileName,
+                    provider: 'stripe',
+                    providerSessionId: typeof obj.id === 'string' ? obj.id : job.stripeSessionId,
+                    providerPaymentIntentId:
+                      typeof obj.payment_intent === 'string' ? obj.payment_intent : '',
+                    webhookEventId: event.id,
+                    failureReason: '',
+                    createdAt: nowIso,
+                  });
+                  actionSummary = `unlocked_pay_per_file_${job.id}`;
+                }
+              }
+            } else if (
+              event.type === 'checkout.session.expired' ||
+              event.type === 'payment_intent.payment_failed'
+            ) {
+              if (job.paymentStatus !== 'paid') {
+                job.paymentStatus = 'failed';
+                job.processingStatus = 'locked';
+                job.lastError = 'Payment did not complete. File processing remains locked.';
+                job.updatedAt = nowIso;
+                this.db.payments.unshift({
+                  id: makeId('pay'),
+                  uid: targetUser.uid,
+                  email: targetUser.email,
+                  planId: 'day_pass',
+                  planName: 'Pay Per File ($5/file)',
+                  amountUsd: job.priceUsd,
+                  currency: String(obj.currency || 'usd').toUpperCase(),
+                  status: 'failed',
+                  eventType: event.type,
+                  jobId: job.id,
+                  fileName: job.fileName,
+                  provider: 'stripe',
+                  providerSessionId: typeof obj.id === 'string' ? obj.id : job.stripeSessionId,
+                  providerPaymentIntentId:
+                    typeof obj.payment_intent === 'string' ? obj.payment_intent : '',
+                  webhookEventId: event.id,
+                  failureReason: 'One-time $5 payment failed or expired.',
+                  createdAt: nowIso,
+                });
+                actionSummary = `failed_pay_per_file_${job.id}`;
+              }
+            }
+          }
+        } else if (event.type === 'checkout.session.completed') {
           const paymentStatus = String(obj.payment_status || '');
           const planId = normalizePlanId(metadata.planId);
           if (paymentStatus === 'paid' && isPaidPlan(planId)) {
             const plan = this.db.plans[planId];
+            const dayPass = isDayPassPlan(planId);
             const amountUsd =
               typeof obj.amount_total === 'number'
                 ? Number((obj.amount_total / 100).toFixed(2))
                 : plan.monthlyPriceUsd;
-            const periodEnd = new Date(now.getTime() + THIRTY_DAYS_MS).toISOString();
+            const periodEnd = new Date(
+              now.getTime() + (dayPass ? ONE_DAY_MS : THIRTY_DAYS_MS)
+            ).toISOString();
 
             targetUser.planId = planId;
             targetUser.subscriptionStatus = 'active';
-            targetUser.cancelAtPeriodEnd = false;
+            targetUser.cancelAtPeriodEnd = dayPass;
             targetUser.billingCycleStart = nowIso;
             targetUser.billingCycleEnd = periodEnd;
             targetUser.monthlyInputTokensUsed = 0;
@@ -1227,7 +1614,7 @@ export class SaasStore {
               providerSubscriptionId: subscriptionId || targetUser.stripeSubscriptionId,
               currentPeriodStart: nowIso,
               currentPeriodEnd: periodEnd,
-              cancelAtPeriodEnd: false,
+              cancelAtPeriodEnd: dayPass,
               createdAt: this.db.subscriptions[targetUser.uid]?.createdAt || nowIso,
               updatedAt: nowIso,
             };
@@ -1405,16 +1792,673 @@ export class SaasStore {
     });
   }
 
-  async cancelUserSubscription(
+  // ============================================================================
+  // $5 ONE-TIME PER FILE PAYMENT & SINGLE-JOB PROCESSING ENGINE
+  // Strictly server-verified: 1 successful $5 payment = 1 specific file job.
+  // Never auto-renews; never trusts client success without server/webhook proof.
+  // ============================================================================
+
+  private toPayPerFileSummaryInternal(job: StoredPayPerFileJob): PayPerFileJobSummary {
+    return {
+      id: job.id,
+      uid: job.uid,
+      fileName: job.fileName,
+      fileType: job.fileType,
+      fileSize: job.fileSize,
+      priceUsd: job.priceUsd,
+      currency: job.currency,
+      paymentStatus: job.paymentStatus,
+      processingStatus: job.processingStatus,
+      originalRowCount: job.originalRows.length,
+      originalColumnCount: job.originalColumns.length,
+      cleanedRowCount: job.cleanedRows.length,
+      issuesFixed:
+        job.stats.duplicatesRemoved + job.stats.fieldsNormalized + job.stats.missingFlagged,
+      qualityScoreBefore: job.qualityScoreBefore,
+      qualityScoreAfter: job.qualityScoreAfter,
+      cleaningSummary: job.cleaningSummary,
+      linkedProjectId: job.linkedProjectId,
+      paidAt: job.paidAt,
+      processedAt: job.processedAt,
+      createdAt: job.createdAt,
+      updatedAt: job.updatedAt,
+    };
+  }
+
+  private toPayPerFileDetailInternal(job: StoredPayPerFileJob): PayPerFileJobDetail {
+    return {
+      ...this.toPayPerFileSummaryInternal(job),
+      originalColumns: [...job.originalColumns],
+      originalRows: job.originalRows.map((r) => ({ ...r })),
+      cleanedColumns: [...job.cleanedColumns],
+      cleanedRows: job.cleanedRows.map((r) => ({ ...r })),
+      analysisInsights: [...job.analysisInsights],
+      changes: job.changes.map((c) => ({ ...c })),
+      stats: { ...job.stats },
+      lastError: job.lastError,
+    };
+  }
+
+  async createPayPerFileJob(
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
+    input: {
+      fileName: string;
+      fileType: 'csv' | 'xlsx';
+      fileSize: number;
+      columns: string[];
+      rows: Record<string, string>[];
+      rawCsvText: string;
+      qualityScoreBefore: number;
+    },
+    now: Date = new Date()
+  ): Promise<PayPerFileJobDetail> {
+    return this.withLock(() => {
+      const user = this.ensureUserRecordInternal(authUser, now);
+      if (user.suspended) {
+        throw new SaasEnforcementError(
+          'Your account has been suspended by an administrator. Please contact support.',
+          403,
+          'ACCOUNT_SUSPENDED'
+        );
+      }
+
+      if (!input.columns.length || !input.rows.length) {
+        throw new SaasEnforcementError(
+          'The uploaded file does not contain readable tabular rows. Please upload a valid CSV or Excel spreadsheet.',
+          400,
+          'EMPTY_SPREADSHEET'
+        );
+      }
+
+      const nowIso = now.toISOString();
+      const job: StoredPayPerFileJob = {
+        id: makeId('ppf'),
+        uid: user.uid,
+        email: user.email,
+        fileName: input.fileName.slice(0, 200),
+        fileType: input.fileType,
+        fileSize: Math.max(0, Math.floor(input.fileSize)),
+        priceUsd: PAY_PER_FILE_PRICE_USD,
+        currency: 'USD',
+        paymentStatus: 'unpaid',
+        processingStatus: 'locked',
+        creditConsumed: false,
+        stripeSessionId: '',
+        stripePaymentIntentId: '',
+        webhookEventId: '',
+        rawCsvText: input.rawCsvText.slice(0, 180_000),
+        originalColumns: input.columns.slice(0, 40),
+        originalRows: input.rows.slice(0, 300),
+        cleanedColumns: [],
+        cleanedRows: [],
+        cleaningSummary: '',
+        analysisInsights: [],
+        changes: [],
+        stats: {
+          originalRows: input.rows.length,
+          cleanedRows: 0,
+          duplicatesRemoved: 0,
+          fieldsNormalized: 0,
+          missingFlagged: 0,
+        },
+        qualityScoreBefore: Math.max(0, Math.min(100, Math.round(input.qualityScoreBefore))),
+        qualityScoreAfter: 0,
+        linkedProjectId: '',
+        lastError: '',
+        paidAt: null,
+        processedAt: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      this.db.payPerFileJobs[job.id] = job;
+
+      // Cap total stored jobs at 300 oldest-evicted for bounded memory & disk safety
+      const allJobs = Object.values(this.db.payPerFileJobs);
+      if (allJobs.length > 300) {
+        allJobs
+          .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+          .slice(0, allJobs.length - 300)
+          .forEach((oldJob) => {
+            delete this.db.payPerFileJobs[oldJob.id];
+          });
+      }
+
+      this.persistToDisk();
+      return this.toPayPerFileDetailInternal(job);
+    });
+  }
+
+  async listUserPayPerFileJobs(
     authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean }
+  ): Promise<PayPerFileJobSummary[]> {
+    return this.withLock(() => {
+      return Object.values(this.db.payPerFileJobs)
+        .filter((j) => j.uid === authUser.uid)
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+        .slice(0, 50)
+        .map((j) => this.toPayPerFileSummaryInternal(j));
+    });
+  }
+
+  async getUserPayPerFileJob(
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
+    jobId: string
+  ): Promise<PayPerFileJobDetail> {
+    return this.withLock(() => {
+      const job = this.db.payPerFileJobs[jobId];
+      if (!job) {
+        throw new SaasEnforcementError('File processing job not found.', 404, 'JOB_NOT_FOUND');
+      }
+      if (job.uid !== authUser.uid) {
+        throw new SaasEnforcementError(
+          'You are not authorized to access this file job.',
+          403,
+          'JOB_FORBIDDEN'
+        );
+      }
+      return this.toPayPerFileDetailInternal(job);
+    });
+  }
+
+  /**
+   * Creates a one-time $5 USD Stripe Checkout Session strictly bound to one user + one file job.
+   * Never recurring; never auto-charges; never fakes payment when Stripe secrets are missing.
+   */
+  async createPayPerFileCheckoutSession(
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
+    params: { jobId: string; appBaseUrl: string }
+  ): Promise<{ checkoutUrl: string; sessionId: string; jobId: string }> {
+    const stripeSecretKey = process.env.STRIPE_SECRET_KEY?.trim();
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+    if (!stripeSecretKey || !webhookSecret) {
+      throw new SaasEnforcementError(
+        'Stripe payment gateway is not configured yet. Please add STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in server environment secrets so $5 one-time payments can be securely verified via Stripe Checkout and webhooks.',
+        503,
+        'PAYMENT_PROVIDER_NOT_CONFIGURED'
+      );
+    }
+
+    const { user, job } = await this.withLock(() => {
+      const u = this.ensureUserRecordInternal(authUser);
+      if (u.suspended) {
+        throw new SaasEnforcementError(
+          'Suspended accounts cannot purchase file processing.',
+          403,
+          'ACCOUNT_SUSPENDED'
+        );
+      }
+      const j = this.db.payPerFileJobs[params.jobId];
+      if (!j) {
+        throw new SaasEnforcementError('Uploaded file job not found.', 404, 'JOB_NOT_FOUND');
+      }
+      if (j.uid !== u.uid) {
+        throw new SaasEnforcementError(
+          'You are not authorized to pay for this file job.',
+          403,
+          'JOB_FORBIDDEN'
+        );
+      }
+      if (j.paymentStatus === 'paid') {
+        throw new SaasEnforcementError(
+          'This file has already been paid for. Duplicate payment is prevented.',
+          409,
+          'JOB_ALREADY_PAID'
+        );
+      }
+      return { user: u, job: j };
+    });
+
+    const baseUrl = params.appBaseUrl.replace(/\/+$/, '');
+    const form = new URLSearchParams();
+    form.set('mode', 'payment');
+    form.set(
+      'success_url',
+      `${baseUrl}/?checkout=success&pay_per_file_job=${encodeURIComponent(job.id)}&session_id={CHECKOUT_SESSION_ID}`
+    );
+    form.set(
+      'cancel_url',
+      `${baseUrl}/?checkout=canceled&pay_per_file_job=${encodeURIComponent(job.id)}`
+    );
+    form.set('client_reference_id', user.uid);
+    if (user.email) {
+      form.set('customer_email', user.email);
+    }
+    form.set('metadata[uid]', user.uid);
+    form.set('metadata[paymentType]', 'pay_per_file');
+    form.set('metadata[jobId]', job.id);
+    form.set('metadata[planId]', 'day_pass');
+    form.set('payment_intent_data[metadata][uid]', user.uid);
+    form.set('payment_intent_data[metadata][paymentType]', 'pay_per_file');
+    form.set('payment_intent_data[metadata][jobId]', job.id);
+
+    form.set('line_items[0][price_data][currency]', 'usd');
+    form.set('line_items[0][price_data][unit_amount]', String(PAY_PER_FILE_PRICE_USD * 100));
+    form.set(
+      'line_items[0][price_data][product_data][name]',
+      `DataClean AI — One-Time File Processing ($${PAY_PER_FILE_PRICE_USD})`
+    );
+    form.set(
+      'line_items[0][price_data][product_data][description]',
+      `Pay once, process one file (${job.fileName.slice(0, 80)}). No recurring charges.`
+    );
+    form.set('line_items[0][quantity]', '1');
+
+    const response = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${stripeSecretKey}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: form.toString(),
+    });
+
+    const payload = (await response.json()) as {
+      id?: string;
+      url?: string;
+      error?: { message?: string };
+    };
+
+    if (!response.ok || !payload.id || !payload.url) {
+      throw new SaasEnforcementError(
+        payload.error?.message || 'Unable to start $5 Stripe Checkout session.',
+        502,
+        'PAYMENT_PROVIDER_ERROR'
+      );
+    }
+
+    await this.withLock(() => {
+      const liveJob = this.db.payPerFileJobs[job.id];
+      if (liveJob && liveJob.paymentStatus !== 'paid') {
+        liveJob.stripeSessionId = payload.id || '';
+        liveJob.paymentStatus = 'pending';
+        liveJob.lastError = '';
+        liveJob.updatedAt = new Date().toISOString();
+      }
+      this.db.payments.unshift({
+        id: makeId('pay'),
+        uid: user.uid,
+        email: user.email,
+        planId: 'day_pass',
+        planName: 'Pay Per File ($5/file)',
+        amountUsd: PAY_PER_FILE_PRICE_USD,
+        currency: 'USD',
+        status: 'pending',
+        eventType: 'checkout.session.created',
+        jobId: job.id,
+        fileName: job.fileName,
+        provider: 'stripe',
+        providerSessionId: payload.id || '',
+        providerPaymentIntentId: '',
+        webhookEventId: '',
+        failureReason: '',
+        createdAt: new Date().toISOString(),
+      });
+      this.persistToDisk();
+    });
+
+    return { checkoutUrl: payload.url, sessionId: payload.id, jobId: job.id };
+  }
+
+  /**
+   * Server-side verification of a $5 Pay-Per-File Checkout session.
+   * NEVER trusts frontend query parameters alone — checks persisted webhook state
+   * or queries Stripe API directly using the server's STRIPE_SECRET_KEY.
+   */
+  async verifyPayPerFilePaymentOnServer(
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
+    jobId: string,
+    now: Date = new Date()
+  ): Promise<PayPerFileJobDetail> {
+    const jobSnapshot = await this.getUserPayPerFileJob(authUser, jobId);
+    if (jobSnapshot.paymentStatus === 'paid') {
+      return jobSnapshot;
+    }
+
+    const storedJob = await this.withLock(() => this.db.payPerFileJobs[jobId]);
+    const stripeSecretKey = process.env.STRIPE_SECRET_KEY?.trim();
+    if (!storedJob || !storedJob.stripeSessionId || !stripeSecretKey) {
+      return jobSnapshot;
+    }
+
+    const resp = await fetch(
+      `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(storedJob.stripeSessionId)}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${stripeSecretKey}`,
+        },
+      }
+    );
+
+    if (!resp.ok) {
+      return jobSnapshot;
+    }
+
+    const session = (await resp.json()) as {
+      id?: string;
+      mode?: string;
+      status?: string;
+      payment_status?: string;
+      amount_total?: number;
+      currency?: string;
+      payment_intent?: string;
+      metadata?: Record<string, string>;
+    };
+
+    const metaUid = session.metadata?.uid;
+    const metaJobId = session.metadata?.jobId;
+    const metaType = session.metadata?.paymentType;
+
+    if (
+      session.mode === 'payment' &&
+      session.payment_status === 'paid' &&
+      (session.amount_total ?? 0) >= PAY_PER_FILE_PRICE_USD * 100 &&
+      metaType === 'pay_per_file' &&
+      metaUid === authUser.uid &&
+      metaJobId === jobId
+    ) {
+      await this.processVerifiedStripeEvent(
+        {
+          id: `verify_session_${session.id || storedJob.stripeSessionId}`,
+          type: 'checkout.session.completed',
+          data: {
+            object: {
+              id: session.id || storedJob.stripeSessionId,
+              payment_status: 'paid',
+              amount_total: session.amount_total ?? PAY_PER_FILE_PRICE_USD * 100,
+              currency: session.currency || 'usd',
+              payment_intent: session.payment_intent || '',
+              metadata: {
+                uid: authUser.uid,
+                jobId,
+                paymentType: 'pay_per_file',
+                planId: 'day_pass',
+              },
+            },
+          },
+        },
+        now
+      );
+    } else if (session.status === 'expired') {
+      await this.processVerifiedStripeEvent(
+        {
+          id: `verify_expired_${session.id || storedJob.stripeSessionId}`,
+          type: 'checkout.session.expired',
+          data: {
+            object: {
+              id: session.id || storedJob.stripeSessionId,
+              currency: session.currency || 'usd',
+              metadata: {
+                uid: authUser.uid,
+                jobId,
+                paymentType: 'pay_per_file',
+                planId: 'day_pass',
+              },
+            },
+          },
+        },
+        now
+      );
+    }
+
+    return this.getUserPayPerFileJob(authUser, jobId);
+  }
+
+  /**
+   * Atomically claims a PAID one-time file job for its single processing execution.
+   * Strictly blocks unpaid/failed jobs (402) and unauthorized callers (403).
+   * Prevents a single file from consuming multiple payment credits.
+   */
+  async claimPayPerFileJobForProcessing(
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
+    jobId: string,
+    now: Date = new Date()
+  ): Promise<{
+    alreadyCompleted: boolean;
+    job: PayPerFileJobDetail;
+    rawCsvText: string;
+  }> {
+    return this.withLock(() => {
+      const user = this.ensureUserRecordInternal(authUser, now);
+      if (user.suspended) {
+        throw new SaasEnforcementError(
+          'Your account has been suspended by an administrator. Please contact support.',
+          403,
+          'ACCOUNT_SUSPENDED'
+        );
+      }
+
+      const job = this.db.payPerFileJobs[jobId];
+      if (!job) {
+        throw new SaasEnforcementError('File processing job not found.', 404, 'JOB_NOT_FOUND');
+      }
+      if (job.uid !== user.uid) {
+        throw new SaasEnforcementError(
+          'You are not authorized to process this file job.',
+          403,
+          'JOB_FORBIDDEN'
+        );
+      }
+      if (job.paymentStatus !== 'paid') {
+        throw new SaasEnforcementError(
+          'Payment verification is required ($5 USD one-time) before processing this file.',
+          402,
+          'PAYMENT_REQUIRED'
+        );
+      }
+      if (job.processingStatus === 'completed') {
+        return {
+          alreadyCompleted: true,
+          job: this.toPayPerFileDetailInternal(job),
+          rawCsvText: job.rawCsvText,
+        };
+      }
+      if (job.processingStatus === 'processing') {
+        throw new SaasEnforcementError(
+          'This file is already being processed. Please wait a moment.',
+          409,
+          'JOB_ALREADY_PROCESSING'
+        );
+      }
+      if (job.processingStatus !== 'unlocked' || job.creditConsumed) {
+        throw new SaasEnforcementError(
+          'This one-time payment credit has already been used. Pay $5 again to process a new file.',
+          402,
+          'PAYMENT_CREDIT_CONSUMED'
+        );
+      }
+
+      job.processingStatus = 'processing';
+      job.creditConsumed = true;
+      job.lastError = '';
+      job.updatedAt = now.toISOString();
+      this.persistToDisk();
+
+      return {
+        alreadyCompleted: false,
+        job: this.toPayPerFileDetailInternal(job),
+        rawCsvText: job.rawCsvText,
+      };
+    });
+  }
+
+  async completePayPerFileJob(
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
+    jobId: string,
+    result: {
+      cleanedColumns: string[];
+      cleanedRows: Record<string, string>[];
+      cleaningSummary: string;
+      analysisInsights: string[];
+      changes: PayPerFileChangeItem[];
+      stats: {
+        originalRows: number;
+        cleanedRows: number;
+        duplicatesRemoved: number;
+        fieldsNormalized: number;
+        missingFlagged: number;
+      };
+      qualityScoreBefore: number;
+      qualityScoreAfter: number;
+    },
+    now: Date = new Date()
+  ): Promise<PayPerFileJobDetail> {
+    return this.withLock(() => {
+      const user = this.ensureUserRecordInternal(authUser, now);
+      const job = this.db.payPerFileJobs[jobId];
+      if (!job || job.uid !== user.uid) {
+        throw new SaasEnforcementError('File processing job not found.', 404, 'JOB_NOT_FOUND');
+      }
+
+      const nowIso = now.toISOString();
+      job.cleanedColumns = result.cleanedColumns.slice(0, 40);
+      job.cleanedRows = result.cleanedRows.slice(0, 300);
+      job.cleaningSummary = result.cleaningSummary.slice(0, 1500);
+      job.analysisInsights = result.analysisInsights.slice(0, 10);
+      job.changes = result.changes.slice(0, 40);
+      job.stats = { ...result.stats };
+      job.qualityScoreBefore = Math.max(0, Math.min(100, Math.round(result.qualityScoreBefore)));
+      job.qualityScoreAfter = Math.max(0, Math.min(100, Math.round(result.qualityScoreAfter)));
+      job.processingStatus = 'completed';
+      job.processedAt = nowIso;
+      job.lastError = '';
+      job.updatedAt = nowIso;
+
+      // Count processed file toward user stats & referral 2-file qualification
+      user.totalFilesProcessed += 1;
+      user.updatedAt = nowIso;
+      this.maybeGrantReferralBonusInternal(user, now);
+
+      this.db.usageRecords.unshift({
+        id: makeId('usg'),
+        uid: user.uid,
+        email: user.email,
+        planId: 'day_pass',
+        action: 'ai_clean',
+        fileName: job.fileName,
+        fileType: job.fileType,
+        status: 'completed',
+        model: 'pay_per_file_cleaner',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0,
+        createdAt: nowIso,
+      });
+      if (this.db.usageRecords.length > 500) {
+        this.db.usageRecords.length = 500;
+      }
+
+      this.persistToDisk();
+      return this.toPayPerFileDetailInternal(job);
+    });
+  }
+
+  async failPayPerFileJob(
+    authUser: { uid: string },
+    jobId: string,
+    errorMessage: string
+  ): Promise<void> {
+    await this.withLock(() => {
+      const job = this.db.payPerFileJobs[jobId];
+      if (job && job.uid === authUser.uid && job.processingStatus === 'processing') {
+        // Restore unlock so a paid customer can retry after a transient server error
+        job.processingStatus = 'unlocked';
+        job.creditConsumed = false;
+        job.lastError = errorMessage.slice(0, 300);
+        job.updatedAt = new Date().toISOString();
+        this.persistToDisk();
+      }
+    });
+  }
+
+  /**
+   * Authorizes processed file download ONLY for the authenticated owner of a paid, completed job.
+   */
+  async getAuthorizedPayPerFileDownload(
+    authUser: { uid: string },
+    jobId: string
+  ): Promise<{
+    fileName: string;
+    cleanedColumns: string[];
+    cleanedRows: Record<string, string>[];
+  }> {
+    return this.withLock(() => {
+      const job = this.db.payPerFileJobs[jobId];
+      if (!job) {
+        throw new SaasEnforcementError('File processing job not found.', 404, 'JOB_NOT_FOUND');
+      }
+      if (job.uid !== authUser.uid) {
+        throw new SaasEnforcementError(
+          'Unauthorized download blocked. You can only download your own processed files.',
+          403,
+          'DOWNLOAD_FORBIDDEN'
+        );
+      }
+      if (job.paymentStatus !== 'paid') {
+        throw new SaasEnforcementError(
+          'Download locked. Complete the $5 one-time payment first.',
+          402,
+          'PAYMENT_REQUIRED'
+        );
+      }
+      if (job.processingStatus !== 'completed' || job.cleanedColumns.length === 0) {
+        throw new SaasEnforcementError(
+          'This file has not finished processing yet.',
+          409,
+          'JOB_NOT_COMPLETED'
+        );
+      }
+      return {
+        fileName: job.fileName,
+        cleanedColumns: [...job.cleanedColumns],
+        cleanedRows: job.cleanedRows.map((r) => ({ ...r })),
+      };
+    });
+  }
+
+  async linkPayPerFileJobProject(
+    authUser: { uid: string },
+    jobId: string,
+    projectId: string
+  ): Promise<PayPerFileJobSummary> {
+    return this.withLock(() => {
+      const job = this.db.payPerFileJobs[jobId];
+      if (!job) {
+        throw new SaasEnforcementError('File processing job not found.', 404, 'JOB_NOT_FOUND');
+      }
+      if (job.uid !== authUser.uid) {
+        throw new SaasEnforcementError(
+          'You are not authorized to update this file job.',
+          403,
+          'JOB_FORBIDDEN'
+        );
+      }
+      job.linkedProjectId = String(projectId || '').trim().slice(0, 128);
+      job.updatedAt = new Date().toISOString();
+      this.persistToDisk();
+      return this.toPayPerFileSummaryInternal(job);
+    });
+  }
+
+  async cancelUserSubscription(
+    authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
+    now: Date = new Date()
   ): Promise<{ status: SubscriptionStatus; cancelAtPeriodEnd: boolean; renewalDate: string }> {
     return this.withLock(async () => {
-      const user = this.ensureUserRecordInternal(authUser);
+      const user = this.ensureUserRecordInternal(authUser, now);
       if (!isPaidPlan(user.planId)) {
         throw new SaasEnforcementError(
           'You are currently on the Free plan and have no active paid subscription to cancel.',
           400,
           'NO_PAID_SUBSCRIPTION'
+        );
+      }
+      if (isDayPassPlan(user.planId)) {
+        throw new SaasEnforcementError(
+          'Your $5 Day Pass is a one-time per-day purchase and does not auto-renew. It will end automatically after 24 hours.',
+          400,
+          'DAY_PASS_NON_RECURRING'
         );
       }
 
@@ -1809,11 +2853,13 @@ export class SaasStore {
       const plan = this.db.plans[planId];
       const status: SubscriptionStatus = params.status || 'active';
       const nowIso = now.toISOString();
-      const periodEnd = new Date(now.getTime() + THIRTY_DAYS_MS).toISOString();
+      const periodEnd = new Date(
+        now.getTime() + (isDayPassPlan(planId) ? ONE_DAY_MS : THIRTY_DAYS_MS)
+      ).toISOString();
 
       target.planId = planId;
       target.subscriptionStatus = status;
-      target.cancelAtPeriodEnd = status === 'canceled';
+      target.cancelAtPeriodEnd = status === 'canceled' || isDayPassPlan(planId);
       target.billingCycleStart = nowIso;
       target.billingCycleEnd = periodEnd;
       if (params.resetUsage) {

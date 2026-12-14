@@ -97,7 +97,9 @@ export function UserUsagePanel({
 
   const isDailyMode = billing.isPaidPlan;
   const fileUsed = isDailyMode ? billing.dailyFilesUsed : billing.monthlyFilesUsed;
-  const fileLimit = isDailyMode ? (billing.dailyFilesLimit ?? 2) : (billing.monthlyFilesLimit ?? 3);
+  const fileLimit = isDailyMode
+    ? (billing.dailyFilesLimit ?? (billing.planId === 'day_pass' ? 1 : 2))
+    : (billing.monthlyFilesLimit ?? 1);
   const fileRemaining = isDailyMode
     ? (billing.dailyFilesRemaining ?? Math.max(0, fileLimit - fileUsed))
     : (billing.monthlyFilesRemaining ?? Math.max(0, fileLimit - fileUsed));
@@ -179,14 +181,18 @@ export function UserUsagePanel({
               <div className="mt-1.5 flex items-baseline justify-between gap-2">
                 <p className="text-lg font-semibold text-slate-900">{billing.planName}</p>
                 <span className="text-sm font-mono font-semibold text-blue-600 tabular-nums">
-                  ${billing.monthlyPriceUsd}/mo
+                  {billing.billingInterval === 'day'
+                    ? `$${billing.monthlyPriceUsd}/day`
+                    : billing.billingInterval === 'free'
+                      ? '$0'
+                      : `$${billing.monthlyPriceUsd}/mo`}
                 </span>
               </div>
             </div>
             <div className="mt-3 pt-2.5 border-t border-slate-200/70 flex items-center justify-between text-[11px] text-slate-600">
               <span className="inline-flex items-center gap-1">
                 <Calendar className="w-3 h-3 text-slate-400" />
-                Renewal
+                {billing.planId === 'day_pass' ? 'Pass Ends' : 'Renewal'}
               </span>
               <span className="font-mono font-medium text-slate-800">
                 {formatDateLabel(billing.renewalDate)}
@@ -222,10 +228,19 @@ export function UserUsagePanel({
               <span>
                 Remaining:{' '}
                 <strong className="font-mono text-slate-900">{fileRemaining}</strong>
+                {billing.bonusFilesRemaining > 0 && (
+                  <strong className="font-mono text-emerald-700 ml-1">
+                    (+{billing.bonusFilesRemaining} bonus)
+                  </strong>
+                )}
               </span>
               <span className="inline-flex items-center gap-1 text-[10px] text-slate-500">
                 <Clock className="w-3 h-3" />
-                {isDailyMode ? '12:00 AM IST' : 'One-time limit'}
+                {isDailyMode
+                  ? billing.planId === 'day_pass'
+                    ? '24h Day Pass'
+                    : '12:00 AM IST'
+                  : 'One-time limit'}
               </span>
             </div>
           </div>

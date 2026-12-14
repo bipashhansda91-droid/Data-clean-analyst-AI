@@ -1,27 +1,40 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
   ArrowUpRight,
   BarChart3,
   CheckCircle2,
+  Clock,
+  CreditCard,
+  Download,
   FileSpreadsheet,
   FileText,
   FlaskConical,
   FolderKanban,
   Layers,
+  Loader2,
   Plus,
   Sparkles,
   Wand2,
+  XCircle,
 } from 'lucide-react';
 import { UserUsagePanel } from './UserUsagePanel';
+import {
+  getPaymentStatusMeta,
+  getProcessingStatusMeta,
+} from './PayPerFileWorkflow';
 import {
   getWorkflowMeta,
   resolveProjectWorkflow,
   WORKFLOW_OPTIONS,
   type WorkflowKind,
 } from '../utils/workflowTypes';
-import type { UserBillingSnapshot } from '../shared/saasPlans';
+import {
+  PAY_PER_FILE_PRICE_USD,
+  type PayPerFileJobSummary,
+  type UserBillingSnapshot,
+} from '../shared/saasPlans';
 import type { DataProject, UserProfile } from '../types';
 
 export interface OverviewChartPoint {
@@ -47,7 +60,10 @@ interface DashboardHomeViewProps {
   overviewChartPoints: OverviewChartPoint[];
   billing: UserBillingSnapshot | null;
   billingLoading: boolean;
+  payPerFileJobs: PayPerFileJobSummary[];
   onRefreshBilling: () => void;
+  onOpenPayPerFile: (jobId?: string) => void;
+  onDownloadPayPerFile: (jobId: string, format: 'csv' | 'xlsx', fileName: string) => Promise<void>;
   onOpenStartProject: (workflow: WorkflowKind) => void;
   onOpenClearData: () => void;
   onOpenSandbox: () => void;
@@ -84,7 +100,10 @@ export function DashboardHomeView({
   overviewChartPoints,
   billing,
   billingLoading,
+  payPerFileJobs,
   onRefreshBilling,
+  onOpenPayPerFile,
+  onDownloadPayPerFile,
   onOpenStartProject,
   onOpenClearData,
   onOpenSandbox,
@@ -94,15 +113,28 @@ export function DashboardHomeView({
   onOpenReports,
   formatRelativeTime,
 }: DashboardHomeViewProps) {
+  const [downloadingJobId, setDownloadingJobId] = useState<string | null>(null);
+
   const completionRate =
     projects.length > 0 ? Math.round((completedProjectsCount / projects.length) * 100) : 0;
 
   const recentProjects = projects.slice(0, 5);
+  const latestPayPerFileJob = payPerFileJobs[0] || null;
+  const recentPayments = (billing?.recentPayments || []).slice(0, 4);
+
+  const handleQuickDownload = async (job: PayPerFileJobSummary) => {
+    setDownloadingJobId(job.id);
+    try {
+      await onDownloadPayPerFile(job.id, 'csv', job.fileName);
+    } finally {
+      setDownloadingJobId(null);
+    }
+  };
 
   const fileQuotaLabel = billing
     ? billing.isPaidPlan
-      ? `${billing.dailyFilesUsed}/${billing.dailyFilesLimit ?? 2} daily files`
-      : `${billing.monthlyFilesUsed}/${billing.monthlyFilesLimit ?? 3} free files`
+      ? `${billing.dailyFilesUsed}/${billing.dailyFilesLimit ?? (billing.planId === 'day_pass' ? 1 : 2)} daily files${billing.bonusFilesRemaining > 0 ? ` (+${billing.bonusFilesRemaining} bonus)` : ''}`
+      : `${billing.monthlyFilesUsed}/${billing.monthlyFilesLimit ?? 1} free file${billing.bonusFilesRemaining > 0 ? ` (+${billing.bonusFilesRemaining} bonus)` : ''}`
     : `${planLabel} plan`;
 
   return (
@@ -137,6 +169,14 @@ export function DashboardHomeView({
           >
             <Wand2 className="w-4 h-4 text-blue-600" />
             <span>Clear Data</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenPayPerFile()}
+            className="min-h-[40px] px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <CreditCard className="w-4 h-4" />
+            <span>Pay ${PAY_PER_FILE_PRICE_USD} &amp; Process One File</span>
           </button>
           <button
             type="button"
@@ -244,6 +284,176 @@ export function DashboardHomeView({
           <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
             {fileQuotaLabel}
           </p>
+        </div>
+      </section>
+
+      {/* $5 One-Time Payment Per File Status & Payment History Panel */}
+      <section
+        aria-label="$5 One-Time Per File Processing"
+        className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+      >
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-slate-900">
+                $5 One-Time Per File Processing
+              </h2>
+              <span className="text-[11px] font-bold font-mono px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
+                ${PAY_PER_FILE_PRICE_USD} per file
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-slate-600">
+              Pay once, process one file. Pay again for your next file.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onOpenPayPerFile()}
+              className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <CreditCard className="w-3.5 h-3.5" />
+              <span>Pay ${PAY_PER_FILE_PRICE_USD} &amp; Process One File</span>
+            </button>
+            {latestPayPerFileJob &&
+              latestPayPerFileJob.paymentStatus === 'paid' &&
+              latestPayPerFileJob.processingStatus === 'completed' && (
+                <button
+                  type="button"
+                  disabled={downloadingJobId === latestPayPerFileJob.id}
+                  onClick={() => void handleQuickDownload(latestPayPerFileJob)}
+                  className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-slate-800 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {downloadingJobId === latestPayPerFileJob.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 text-emerald-600" />
+                  )}
+                  <span>Download Processed File</span>
+                </button>
+              )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* Latest Job Payment Status + File Processing Status */}
+          <div className="lg:col-span-7 rounded-xl bg-slate-50/80 border border-slate-200/80 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-slate-700">
+                Latest File Job Status
+              </p>
+              {payPerFileJobs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onOpenPayPerFile(latestPayPerFileJob?.id)}
+                  className="text-xs font-medium text-blue-600 hover:text-blue-700 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>View All ({payPerFileJobs.length})</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+
+            {latestPayPerFileJob ? (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-slate-900 truncate">
+                    {latestPayPerFileJob.fileName}
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] text-slate-500">Payment Status:</span>
+                    <span
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${getPaymentStatusMeta(latestPayPerFileJob.paymentStatus).className}`}
+                    >
+                      {getPaymentStatusMeta(latestPayPerFileJob.paymentStatus).label}
+                    </span>
+                    <span className="text-[11px] text-slate-500">File Processing Status:</span>
+                    <span
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${getProcessingStatusMeta(latestPayPerFileJob.processingStatus).className}`}
+                    >
+                      {getProcessingStatusMeta(latestPayPerFileJob.processingStatus).label}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenPayPerFile(latestPayPerFileJob.id)}
+                  className="min-h-[34px] px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center"
+                >
+                  {latestPayPerFileJob.paymentStatus !== 'paid' ? 'Complete $5 Payment' : 'Open File'}
+                </button>
+              </div>
+            ) : (
+              <div className="text-xs text-slate-500 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span>
+                  Payment Status: <strong className="text-slate-700">Ready</strong> · File Processing Status:{' '}
+                  <strong className="text-slate-700">Upload a CSV or Excel file to begin</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onOpenPayPerFile()}
+                  className="text-xs font-semibold text-emerald-700 hover:underline whitespace-nowrap self-start sm:self-center cursor-pointer"
+                >
+                  Upload File →
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Compact Payment History Preview */}
+          <div className="lg:col-span-5 rounded-xl bg-slate-50/80 border border-slate-200/80 p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-slate-700">Payment History</p>
+              <button
+                type="button"
+                onClick={() => onOpenPayPerFile()}
+                className="text-xs font-medium text-blue-600 hover:text-blue-700 cursor-pointer"
+              >
+                Full History
+              </button>
+            </div>
+            {recentPayments.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No verified payments yet. Completed $5 per-file payments appear here immediately after webhook verification.
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-200/70 text-xs">
+                {recentPayments.map((payment) => (
+                  <li key={payment.id} className="py-1.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-medium text-slate-800 truncate">
+                        {payment.fileName || payment.planName}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 font-mono">
+                      <span className="font-semibold text-slate-900">
+                        ${Number(payment.amountUsd || 0).toFixed(0)}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-0.5 font-sans font-semibold capitalize ${
+                          payment.status === 'succeeded'
+                            ? 'text-emerald-700'
+                            : payment.status === 'failed'
+                              ? 'text-rose-700'
+                              : 'text-amber-700'
+                        }`}
+                      >
+                        {payment.status === 'succeeded' ? (
+                          <CheckCircle2 className="w-3 h-3" />
+                        ) : payment.status === 'failed' ? (
+                          <XCircle className="w-3 h-3" />
+                        ) : (
+                          <Clock className="w-3 h-3" />
+                        )}
+                        <span>{payment.status}</span>
+                      </span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
       </section>
 

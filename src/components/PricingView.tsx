@@ -33,6 +33,7 @@ interface PricingViewProps {
   user?: UserProfile | null;
   billing?: UserBillingSnapshot | null;
   onBillingUpdated?: () => Promise<void> | void;
+  onOpenPayPerFile?: () => void;
   onGoToReferrals?: () => void;
   onContactSupport?: (planName: string) => void;
   onSelectPlanUnauthenticated?: (planId: SaasPlanId) => void;
@@ -71,6 +72,7 @@ export function PricingView({
   user = null,
   billing = null,
   onBillingUpdated,
+  onOpenPayPerFile,
   onGoToReferrals,
   onContactSupport,
   onSelectPlanUnauthenticated,
@@ -120,7 +122,17 @@ export function PricingView({
       return;
     }
 
-    if (plan.id === currentPlanId) {
+    if (plan.id === 'day_pass' && onOpenPayPerFile) {
+      onOpenPayPerFile();
+      return;
+    }
+
+    const canRepurchaseDayPass =
+      plan.id === 'day_pass' &&
+      currentPlanId === 'day_pass' &&
+      (billing?.dailyFilesRemaining ?? 1) === 0;
+
+    if (plan.id === currentPlanId && !canRepurchaseDayPass) {
       return;
     }
 
@@ -129,7 +141,7 @@ export function PricingView({
         type: 'info',
         title: 'Switch to Free Plan',
         message:
-          'To move from a paid subscription back to the Free Plan, cancel your active subscription below. You will retain paid access until the end of your current billing period.',
+          'To move from a monthly paid subscription back to the Free Plan, cancel your active subscription below. If you are on a $5 Day Pass, it automatically returns to Free after 24 hours.',
       });
       return;
     }
@@ -207,20 +219,20 @@ export function PricingView({
                 Data Clean AI Pricing Plans
               </h1>
               <p className="mt-1.5 text-sm text-indigo-100 leading-relaxed">
-                Transparent monthly plans built for automated data cleaning, AI data entry, and executive analytics. Paid subscriptions include 2 files per day resetting at 12:00 AM Asia/Kolkata with dedicated monthly input and output token allowances.
+                Start with <strong>1 free file</strong>, use our <strong>$5 per file one-time payment</strong> (<em>Pay once, process one file. Pay again for your next file.</em>), or subscribe monthly for <strong>2 files/day</strong> resetting at 12:00 AM Asia/Kolkata.
               </p>
               <div className="mt-3.5 flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs font-medium text-blue-100">
                 <span className="inline-flex items-center gap-1.5">
                   <ShieldCheck className="w-3.5 h-3.5 text-cyan-300" />
-                  Webhook-Verified Subscriptions
+                  Webhook-Verified Payments
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-cyan-300" />
-                  Daily Paid Reset at 12:00 AM IST
+                  $5 Per File One-Time &amp; 12:00 AM IST Reset
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <FileSpreadsheet className="w-3.5 h-3.5 text-cyan-300" />
-                  Separate Input &amp; Output Token Meters
+                  Refer Friend (2 Files) → +1 Bonus File
                 </span>
               </div>
             </div>
@@ -234,13 +246,20 @@ export function PricingView({
               <div className="text-base font-bold text-white flex items-center gap-2">
                 <span>{billing.planName}</span>
                 <span className="text-xs font-mono font-semibold text-cyan-200">
-                  ${billing.monthlyPriceUsd}/mo
+                  {billing.billingInterval === 'day'
+                    ? `$${billing.monthlyPriceUsd}/day`
+                    : billing.billingInterval === 'free'
+                      ? '$0'
+                      : `$${billing.monthlyPriceUsd}/mo`}
                 </span>
               </div>
               <div className="text-indigo-100 font-mono tabular-nums">
                 {billing.isPaidPlan
-                  ? `Daily Files: ${billing.dailyFilesUsed}/${billing.dailyFilesLimit ?? 2}`
-                  : `Free Files: ${billing.monthlyFilesUsed}/${billing.monthlyFilesLimit ?? 3} total`}
+                  ? `Daily Files: ${billing.dailyFilesUsed}/${billing.dailyFilesLimit ?? (billing.planId === 'day_pass' ? 1 : 2)}`
+                  : `Free Files: ${billing.monthlyFilesUsed}/${billing.monthlyFilesLimit ?? 1} total`}
+                {billing.bonusFilesRemaining > 0 && (
+                  <span className="text-emerald-300"> (+{billing.bonusFilesRemaining} bonus)</span>
+                )}
               </div>
             </div>
           )}
@@ -285,17 +304,29 @@ export function PricingView({
         </div>
       )}
 
-      {/* Five Exact Subscription Plan Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-5 items-stretch">
+      {/* Six Subscription & Per-Day Pass Plan Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 items-stretch">
         {plans.map((plan) => {
           const isCurrent = !isPublicMode && currentPlanId === plan.id;
+          const isDayPass = plan.id === 'day_pass' || plan.billingInterval === 'day';
+          const canRepurchaseDayPass =
+            isCurrent && isDayPass && (billing?.dailyFilesRemaining ?? 1) === 0;
           const isPopular = Boolean(plan.isPopular);
           const isBusy = busyPlanId === plan.id;
           const isPaid = plan.monthlyPriceUsd > 0;
+          const priceSuffix =
+            plan.billingInterval === 'day'
+              ? 'per file (one-time)'
+              : plan.billingInterval === 'free'
+                ? 'one-time'
+                : '/month';
+          const tokenSuffix = isDayPass ? '/file' : '/mo';
           const fileLimitLabel =
-            plan.dailyFileLimit !== null
-              ? `${plan.dailyFileLimit} files/day`
-              : `${plan.monthlyFileLimit ?? 3} files total`;
+            isDayPass
+              ? '1 file per $5 payment'
+              : plan.dailyFileLimit !== null
+                ? `${plan.dailyFileLimit} ${plan.dailyFileLimit === 1 ? 'file' : 'files'}/day`
+                : `${plan.monthlyFileLimit ?? 1} ${(plan.monthlyFileLimit ?? 1) === 1 ? 'file' : 'files'} total`;
 
           return (
             <div
@@ -304,10 +335,14 @@ export function PricingView({
                 isPublicMode
                   ? isPopular
                     ? 'bg-[#0f1d45] border-2 border-cyan-400 shadow-xl shadow-cyan-500/15 text-white'
-                    : 'bg-[#0b1536]/95 border border-white/12 text-white'
+                    : isDayPass
+                      ? 'bg-[#0e1b42] border border-emerald-400/50 text-white'
+                      : 'bg-[#0b1536]/95 border border-white/12 text-white'
                   : isPopular
                     ? 'bg-white border-2 border-indigo-600 shadow-lg shadow-indigo-600/12 text-slate-900'
-                    : 'bg-white border border-slate-200 shadow-2xs text-slate-900'
+                    : isDayPass
+                      ? 'bg-white border-2 border-emerald-500/70 shadow-sm text-slate-900'
+                      : 'bg-white border border-slate-200 shadow-2xs text-slate-900'
               }`}
             >
               <div>
@@ -331,6 +366,17 @@ export function PricingView({
                       Most Popular
                     </span>
                   )}
+                  {isDayPass && !isPopular && (
+                    <span
+                      className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                        isPublicMode
+                          ? 'bg-emerald-400/20 text-emerald-200 border border-emerald-400/40'
+                          : 'bg-emerald-600 text-white'
+                      }`}
+                    >
+                      $5 One-Time Per File
+                    </span>
+                  )}
                 </div>
 
                 <h2
@@ -348,8 +394,8 @@ export function PricingView({
                   {plan.tagline}
                 </p>
 
-                {/* Monthly Price */}
-                <div className="mt-4 flex items-baseline gap-1">
+                {/* Price */}
+                <div className="mt-4 flex items-baseline gap-1.5">
                   <span
                     className={`text-3xl font-extrabold font-mono tabular-nums ${
                       isPublicMode ? 'text-white' : 'text-slate-900'
@@ -362,11 +408,11 @@ export function PricingView({
                       isPublicMode ? 'text-slate-300' : 'text-slate-500'
                     }`}
                   >
-                    /month
+                    {priceSuffix}
                   </span>
                 </div>
 
-                {/* Exact Quotas Block (Input Tokens, Output Tokens, Daily/Monthly File Limit) */}
+                {/* Exact Quotas Block (Input Tokens, Output Tokens, Daily/Total File Limit) */}
                 <div
                   className={`mt-4 rounded-xl p-3 space-y-2 text-xs border ${
                     isPublicMode
@@ -383,7 +429,7 @@ export function PricingView({
                         isPublicMode ? 'text-cyan-200' : 'text-slate-900'
                       }`}
                     >
-                      {formatNumber(plan.monthlyInputTokens)}/mo
+                      {formatNumber(plan.monthlyInputTokens)}{tokenSuffix}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
@@ -395,12 +441,12 @@ export function PricingView({
                         isPublicMode ? 'text-cyan-200' : 'text-slate-900'
                       }`}
                     >
-                      {formatNumber(plan.monthlyOutputTokens)}/mo
+                      {formatNumber(plan.monthlyOutputTokens)}{tokenSuffix}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-current/10">
                     <span className={isPublicMode ? 'text-slate-300' : 'text-slate-600'}>
-                      {isPaid ? 'Daily File Limit' : 'Total File Limit'}
+                      {isDayPass ? 'Per-Day Limit' : isPaid ? 'Daily File Limit' : 'Total File Limit'}
                     </span>
                     <span
                       className={`font-mono font-bold tabular-nums ${
@@ -434,7 +480,7 @@ export function PricingView({
 
               {/* Action Button */}
               <div className="mt-6 pt-4 border-t border-current/10">
-                {isCurrent ? (
+                {isCurrent && !isDayPass ? (
                   <button
                     type="button"
                     disabled
@@ -454,9 +500,11 @@ export function PricingView({
                     className={`w-full min-h-[42px] px-3 py-2 text-xs font-bold rounded-xl transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 ${
                       isPopular
                         ? 'bg-gradient-to-r from-cyan-500 via-blue-600 to-violet-600 hover:from-cyan-400 hover:via-blue-500 hover:to-violet-500 text-white shadow-md shadow-indigo-600/25'
-                        : isPublicMode
-                          ? 'bg-white/12 hover:bg-white/20 text-white border border-white/15'
-                          : 'bg-[#0f172a] hover:bg-indigo-900 text-white'
+                        : isDayPass
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+                          : isPublicMode
+                            ? 'bg-white/12 hover:bg-white/20 text-white border border-white/15'
+                            : 'bg-[#0f172a] hover:bg-indigo-900 text-white'
                     }`}
                   >
                     {isBusy ? (
@@ -467,13 +515,15 @@ export function PricingView({
                     ) : (
                       <>
                         <span>
-                          {isPublicMode
-                            ? `Choose ${plan.name}`
-                            : isPaid
+                          {isDayPass
+                            ? 'Pay $5 & Process One File'
+                            : isPublicMode
                               ? `Choose ${plan.name}`
-                              : 'Choose Free'}
+                              : isPaid
+                                ? `Choose ${plan.name}`
+                                : 'Choose Free'}
                         </span>
-                        {!isPublicMode && isPaid && <ExternalLink className="w-3.5 h-3.5" />}
+                        {!isPublicMode && isPaid && !isDayPass && <ExternalLink className="w-3.5 h-3.5" />}
                       </>
                     )}
                   </button>
@@ -494,10 +544,10 @@ export function PricingView({
       >
         <div className="space-y-1">
           <p className={`font-semibold ${isPublicMode ? 'text-white' : 'text-slate-900'}`}>
-            Daily File Allowance &amp; Monthly Token Rules
+            File Allowance, Per-Day Pass &amp; Referral Bonus Rules
           </p>
           <p className="text-xs leading-relaxed">
-            Paid plans (Small, Medium, Long, Very Long) allow <strong>2 files/day</strong> resetting automatically at <strong>12:00 AM Asia/Kolkata</strong> with no monthly file cap; unused daily files do not carry forward. The Free plan includes <strong>3 files total</strong> (one-time limit, not per month). Input and Output tokens are tracked separately and reset each monthly billing cycle.
+            The <strong>Free ($0)</strong> plan includes <strong>1 file total</strong> (one-time allowance, not per month). Need just one file today? Choose the <strong>$5 Day Pass</strong> per-day buy option (<strong>1 file</strong>, valid 24 hours, no recurring fee). Monthly plans (Small, Medium, Long, Very Long) allow <strong>2 files/day</strong> resetting at <strong>12:00 AM Asia/Kolkata</strong>. Plus, when a friend you refer uses <strong>2 files</strong>, you receive <strong>+1 bonus file</strong> (one-time per friend).
           </p>
         </div>
         {!isPublicMode && onGoToReferrals && (
@@ -506,7 +556,7 @@ export function PricingView({
             onClick={onGoToReferrals}
             className="min-h-[38px] px-4 py-2 text-xs font-semibold text-indigo-700 bg-white border border-indigo-200 hover:bg-indigo-50 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Invite &amp; Earn Project Credits
+            Refer a Friend for +1 Bonus File
           </button>
         )}
       </div>
@@ -543,13 +593,19 @@ export function PricingView({
               <div className="py-2.5 flex items-center justify-between gap-2">
                 <span className="text-slate-500">Current Plan</span>
                 <span className="font-bold text-slate-900">
-                  {billing.planName} (${billing.monthlyPriceUsd}/mo)
+                  {billing.planName} (
+                  {billing.billingInterval === 'day'
+                    ? `$${billing.monthlyPriceUsd}/day`
+                    : billing.billingInterval === 'free'
+                      ? '$0'
+                      : `$${billing.monthlyPriceUsd}/mo`}
+                  )
                 </span>
               </div>
               <div className="py-2.5 flex items-center justify-between gap-2">
                 <span className="text-slate-500 flex items-center gap-1.5">
                   <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                  Renewal / Cycle End
+                  {billing.planId === 'day_pass' ? 'Pass Expires' : 'Renewal / Cycle End'}
                 </span>
                 <span className="font-mono text-xs font-semibold text-slate-900">
                   {formatDate(billing.renewalDate)}
@@ -573,51 +629,66 @@ export function PricingView({
                 </span>
                 <span className="font-mono text-xs font-bold tabular-nums text-indigo-700">
                   {billing.isPaidPlan
-                    ? `${billing.dailyFilesRemaining ?? 0} / ${billing.dailyFilesLimit ?? 2}`
-                    : `${billing.monthlyFilesRemaining ?? 0} / ${billing.monthlyFilesLimit ?? 3} total`}
+                    ? `${billing.dailyFilesRemaining ?? 0} / ${billing.dailyFilesLimit ?? (billing.planId === 'day_pass' ? 1 : 2)}`
+                    : `${billing.monthlyFilesRemaining ?? 0} / ${billing.monthlyFilesLimit ?? 1} total`}
+                </span>
+              </div>
+              <div className="py-2.5 flex items-center justify-between gap-2">
+                <span className="text-slate-500">Referral Bonus Files</span>
+                <span className="font-mono text-xs font-bold tabular-nums text-emerald-700">
+                  {billing.bonusFilesRemaining} available ({billing.referralBonusFilesEarned} earned)
                 </span>
               </div>
             </div>
 
-            {billing.planId !== 'free' && billing.subscriptionStatus === 'active' && !billing.cancelAtPeriodEnd && (
-              <div className="pt-2">
-                {!confirmCancel ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmCancel(true)}
-                    className="w-full min-h-[40px] px-4 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition-colors cursor-pointer"
-                  >
-                    Cancel Subscription at Period End
-                  </button>
-                ) : (
-                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2.5">
-                    <p className="text-xs text-rose-900 font-medium">
-                      Confirm cancellation? Your subscription stays active until{' '}
-                      <strong>{formatDate(billing.renewalDate)}</strong>, then moves to the Free plan.
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={isCanceling}
-                        onClick={() => void handleCancelSubscription()}
-                        className="flex-1 min-h-[36px] px-3 py-1.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
-                      >
-                        {isCanceling && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                        Confirm Cancel
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isCanceling}
-                        onClick={() => setConfirmCancel(false)}
-                        className="flex-1 min-h-[36px] px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer"
-                      >
-                        Keep Plan
-                      </button>
-                    </div>
-                  </div>
-                )}
+            {billing.planId === 'day_pass' && billing.subscriptionStatus === 'active' && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                Your <strong>$5 Day Pass</strong> is a one-time per-day pass and will not auto-renew. It automatically ends after 24 hours.
               </div>
             )}
+
+            {billing.planId !== 'free' &&
+              billing.planId !== 'day_pass' &&
+              billing.subscriptionStatus === 'active' &&
+              !billing.cancelAtPeriodEnd && (
+                <div className="pt-2">
+                  {!confirmCancel ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmCancel(true)}
+                      className="w-full min-h-[40px] px-4 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition-colors cursor-pointer"
+                    >
+                      Cancel Subscription at Period End
+                    </button>
+                  ) : (
+                    <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2.5">
+                      <p className="text-xs text-rose-900 font-medium">
+                        Confirm cancellation? Your subscription stays active until{' '}
+                        <strong>{formatDate(billing.renewalDate)}</strong>, then moves to the Free plan.
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isCanceling}
+                          onClick={() => void handleCancelSubscription()}
+                          className="flex-1 min-h-[36px] px-3 py-1.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
+                        >
+                          {isCanceling && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          Confirm Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isCanceling}
+                          onClick={() => setConfirmCancel(false)}
+                          className="flex-1 min-h-[36px] px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer"
+                        >
+                          Keep Plan
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
           </div>
 
           {/* Payment History Table */}
@@ -659,8 +730,15 @@ export function PricingView({
                         <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
                           {formatDate(p.createdAt)}
                         </td>
-                        <td className="py-3 px-4 font-semibold text-slate-900 capitalize">
-                          {p.planName || p.planId.replace('_', ' ')}
+                        <td className="py-3 px-4 font-semibold text-slate-900">
+                          <span className="capitalize">
+                            {p.planName || p.planId.replace('_', ' ')}
+                          </span>
+                          {p.fileName && (
+                            <span className="block text-[11px] font-normal text-slate-500 truncate max-w-[220px]">
+                              File: {p.fileName}
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-4 font-mono font-semibold tabular-nums text-slate-900">
                           {formatCurrencyUsd(p.amountUsd, p.currency)}

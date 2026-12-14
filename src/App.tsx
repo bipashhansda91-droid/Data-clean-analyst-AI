@@ -49,6 +49,7 @@ import { ExportCenterView } from './components/ExportCenterView';
 import { SettingsView } from './components/SettingsView';
 import { ReferralsView } from './components/ReferralsView';
 import { PricingView } from './components/PricingView';
+import { PayPerFileWorkflow } from './components/PayPerFileWorkflow';
 import { AdminDashboard } from './components/AdminDashboard';
 import { SupportChatbot } from './components/SupportChatbot';
 import { SandboxTestModeView } from './components/SandboxTestModeView';
@@ -57,10 +58,16 @@ import {
   PolicyPagesView,
   type PolicyPageType,
 } from './components/PolicyPagesView';
-import { fetchUserBillingSnapshot } from './services/saasService';
+import {
+  downloadPayPerFileResult,
+  fetchPayPerFileJobs,
+  fetchUserBillingSnapshot,
+  linkReferralOnServer,
+} from './services/saasService';
 import {
   DEFAULT_PUBLIC_PLANS,
   normalizePlanId,
+  type PayPerFileJobSummary,
   type UserBillingSnapshot,
 } from './shared/saasPlans';
 import type { SupportActiveDataset } from './services/supportService';
@@ -69,6 +76,7 @@ import type { DataProject, ReferralRecord, UserProfile } from './types';
 
 type AppView =
   | 'dashboard'
+  | 'pay-per-file'
   | 'workspace'
   | 'sandbox'
   | 'projects'
@@ -138,11 +146,22 @@ export default function App() {
   const [earnedReferrals, setEarnedReferrals] = useState<ReferralRecord[]>([]);
   const [billing, setBilling] = useState<UserBillingSnapshot | null>(null);
   const [loadingBilling, setLoadingBilling] = useState(false);
+  const [payPerFileJobs, setPayPerFileJobs] = useState<PayPerFileJobSummary[]>([]);
+  const [loadingPayPerFileJobs, setLoadingPayPerFileJobs] = useState(false);
+  const [paymentProviderConfigured, setPaymentProviderConfigured] = useState(false);
+  const [selectedPayPerFileJobId, setSelectedPayPerFileJobId] = useState<string | null>(null);
+  const [autoVerifyPayPerFileJobId, setAutoVerifyPayPerFileJobId] = useState<string | null>(null);
 
   const [activeView, setActiveView] = useState<AppView>(() => {
     if (typeof window === 'undefined') return 'dashboard';
     const v = new URLSearchParams(window.location.search).get('view');
-    if (v === 'privacy' || v === 'terms' || v === 'subscription-policy' || v === 'pricing') {
+    if (
+      v === 'privacy' ||
+      v === 'terms' ||
+      v === 'subscription-policy' ||
+      v === 'pricing' ||
+      v === 'pay-per-file'
+    ) {
       return v;
     }
     return 'dashboard';
@@ -184,6 +203,20 @@ export default function App() {
       // Keep previous snapshot silently; errors surface via centralized interceptor if auth failed
     } finally {
       setLoadingBilling(false);
+    }
+  }, []);
+
+  const refreshPayPerFileJobs = useCallback(async () => {
+    if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+    setLoadingPayPerFileJobs(true);
+    try {
+      const res = await fetchPayPerFileJobs();
+      setPayPerFileJobs(res.jobs || []);
+      setPaymentProviderConfigured(Boolean(res.paymentProviderConfigured));
+    } catch {
+      // Keep previous list silently
+    } finally {
+      setLoadingPayPerFileJobs(false);
     }
   }, []);
 
@@ -231,7 +264,18 @@ export default function App() {
       const adminFlag = await checkIsAdminUser(user.uid, user.email);
       setIsAdmin(adminFlag);
       setProfileReady(true);
-      void refreshBillingSnapshot();
+
+      // Sync existing Firestore referral link to backend billing store (idempotent)
+      if (ensuredProfile.referredBy) {
+        void linkReferralOnServer(ensuredProfile.referredBy)
+          .catch(() => {})
+          .finally(() => {
+            void refreshBillingSnapshot();
+          });
+      } else {
+        void refreshBillingSnapshot();
+      }
+      void refreshPayPerFileJobs();
 
       // If a referral code was provided during signup or via URL, attempt secure redemption once
       const codeToRedeem = pendingReferralRef.current;
@@ -239,9 +283,11 @@ export default function App() {
         pendingReferralRef.current = '';
         try {
           const res = await redeemReferralCode(ensuredProfile, codeToRedeem);
+          await linkReferralOnServer(res.referrerUid).catch(() => {});
+          void refreshBillingSnapshot();
           setToast({
             type: 'success',
-            text: `Referral code ${res.code} verified! +2 credits awarded to ${res.referrerName}.`,
+            text: `Referral code ${res.code} verified! When you process 2 files, ${res.referrerName} receives +1 bonus file (one-time).`,
           });
         } catch (refErr) {
           setToast({
@@ -255,7 +301,7 @@ export default function App() {
       } else if (isNewUser) {
         setToast({
           type: 'success',
-          text: 'Welcome to Data clean AI. Your account has been credited with 2 free project credits.',
+          text: 'Welcome to Data clean AI. Start with 1 free file, or buy a $5 Day Pass anytime.',
         });
       }
     } catch (err) {
@@ -315,28 +361,58 @@ export default function App() {
     return () => unsubscribe();
   }, [initializeVerifiedUser]);
 
-  // Refresh billing telemetry when navigating back to dashboard or pricing
+  // Refresh billing & pay-per-file jobs when navigating back to dashboard, pay-per-file, pricing, or referrals
   useEffect(() => {
     if (!authReady || !profileReady || !firebaseUser?.emailVerified) return;
-    if (activeView === 'dashboard' || activeView === 'pricing') {
+    if (
+      activeView === 'dashboard' ||
+      activeView === 'pay-per-file' ||
+      activeView === 'pricing' ||
+      activeView === 'referrals'
+    ) {
       void refreshBillingSnapshot();
+      void refreshPayPerFileJobs();
     }
-  }, [authReady, profileReady, firebaseUser, activeView, refreshBillingSnapshot]);
+  }, [authReady, profileReady, firebaseUser, activeView, refreshBillingSnapshot, refreshPayPerFileJobs]);
 
-  // Handle Stripe checkout redirect status safely (NEVER activates plan from query param — only refreshes server state)
+  // Handle Stripe checkout redirect status safely (NEVER activates plan or unlocks file from query param — always verifies on server)
   useEffect(() => {
     if (!authReady || !profileReady || !firebaseUser?.emailVerified) return;
     if (checkoutHandledRef.current) return;
     const params = new URLSearchParams(window.location.search);
     const checkoutState = params.get('checkout');
+    const payPerFileJobId = (params.get('pay_per_file_job') || '').trim();
     if (checkoutState !== 'success' && checkoutState !== 'canceled') return;
 
     checkoutHandledRef.current = true;
     params.delete('checkout');
     params.delete('plan');
+    params.delete('pay_per_file_job');
+    params.delete('session_id');
     const nextSearch = params.toString();
     const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
     window.history.replaceState({}, document.title, cleanUrl);
+
+    if (payPerFileJobId) {
+      setSelectedPayPerFileJobId(payPerFileJobId);
+      setActiveView('pay-per-file');
+      void refreshBillingSnapshot();
+      void refreshPayPerFileJobs();
+
+      if (checkoutState === 'success') {
+        setAutoVerifyPayPerFileJobId(payPerFileJobId);
+        setToast({
+          type: 'success',
+          text: 'Payment received. Verifying your $5 one-time payment securely on the server before unlocking AI processing...',
+        });
+      } else {
+        setToast({
+          type: 'error',
+          text: 'Payment was canceled. File processing remains locked until a $5 one-time payment is verified.',
+        });
+      }
+      return;
+    }
 
     setActiveView('pricing');
     void refreshBillingSnapshot();
@@ -352,7 +428,7 @@ export default function App() {
         text: 'Checkout canceled — your current subscription plan was not changed.',
       });
     }
-  }, [authReady, profileReady, firebaseUser, refreshBillingSnapshot]);
+  }, [authReady, profileReady, firebaseUser, refreshBillingSnapshot, refreshPayPerFileJobs]);
 
   // Attach real-time Cloud Firestore listeners strictly after profile initialization completes
   useEffect(() => {
@@ -750,6 +826,16 @@ export default function App() {
       onClick: openQuickCleaner,
     },
     {
+      id: 'pay-per-file',
+      label: 'Pay $5 / File',
+      icon: CreditCard,
+      isActive: activeView === 'pay-per-file',
+      onClick: () => {
+        setSelectedPayPerFileJobId(null);
+        navigateTo('pay-per-file');
+      },
+    },
+    {
       id: 'statistics',
       label: 'Reports',
       icon: BarChart3,
@@ -766,7 +852,7 @@ export default function App() {
     {
       id: 'pricing',
       label: 'Premium Plans',
-      icon: CreditCard,
+      icon: Crown,
       isActive: activeView === 'pricing',
       onClick: () => navigateTo('pricing'),
     },
@@ -822,37 +908,39 @@ export default function App() {
   ];
 
   const breadcrumbTitle =
-    activeView === 'workspace' && selectedProject
-      ? `Clear Data / ${selectedProject.name}`
-      : activeView === 'workspace'
-        ? 'Clear Data'
-        : activeView === 'sandbox'
-          ? 'Workspace / Test Mode'
-          : activeView === 'projects'
-            ? 'My Projects'
-            : activeView === 'statistics'
-              ? 'Data Cleaning Reports'
-              : activeView === 'exports'
-                ? 'Export Center'
-                : activeView === 'referrals'
-                  ? 'Referral Program'
-                  : activeView === 'pricing'
-                    ? 'Premium Plans'
-                    : activeView === 'support'
-                      ? supportInitialTab === 'tickets'
-                        ? 'Help & Support'
-                        : 'AI Chat Assistant'
-                      : activeView === 'settings'
-                        ? 'Account Settings'
-                        : activeView === 'admin'
-                          ? 'Admin Console'
-                          : activeView === 'privacy'
-                            ? 'Privacy Policy'
-                            : activeView === 'terms'
-                              ? 'Terms & Conditions'
-                              : activeView === 'subscription-policy'
-                                ? 'Subscription Policy'
-                                : 'Dashboard';
+    activeView === 'pay-per-file'
+      ? 'Pay $5 & Process One File'
+      : activeView === 'workspace' && selectedProject
+        ? `Clear Data / ${selectedProject.name}`
+        : activeView === 'workspace'
+          ? 'Clear Data'
+          : activeView === 'sandbox'
+            ? 'Workspace / Test Mode'
+            : activeView === 'projects'
+              ? 'My Projects'
+              : activeView === 'statistics'
+                ? 'Data Cleaning Reports'
+                : activeView === 'exports'
+                  ? 'Export Center'
+                  : activeView === 'referrals'
+                    ? 'Referral Program'
+                    : activeView === 'pricing'
+                      ? 'Premium Plans'
+                      : activeView === 'support'
+                        ? supportInitialTab === 'tickets'
+                          ? 'Help & Support'
+                          : 'AI Chat Assistant'
+                        : activeView === 'settings'
+                          ? 'Account Settings'
+                          : activeView === 'admin'
+                            ? 'Admin Console'
+                            : activeView === 'privacy'
+                              ? 'Privacy Policy'
+                              : activeView === 'terms'
+                                ? 'Terms & Conditions'
+                                : activeView === 'subscription-policy'
+                                  ? 'Subscription Policy'
+                                  : 'Dashboard';
 
   const supportAppContext = {
     currentView: activeView,
@@ -976,8 +1064,8 @@ export default function App() {
             <p className="mt-1.5 text-[11px] font-mono tabular-nums text-slate-300">
               {billing
                 ? billing.isPaidPlan
-                  ? `Daily Files: ${billing.dailyFilesUsed}/${billing.dailyFilesLimit ?? 2}`
-                  : `Files: ${billing.monthlyFilesUsed}/${billing.monthlyFilesLimit ?? 3} total`
+                  ? `Daily Files: ${billing.dailyFilesUsed}/${billing.dailyFilesLimit ?? (billing.planId === 'day_pass' ? 1 : 2)}${billing.bonusFilesRemaining > 0 ? ` (+${billing.bonusFilesRemaining} bonus)` : ''}`
+                  : `Files: ${billing.monthlyFilesUsed}/${billing.monthlyFilesLimit ?? 1} total${billing.bonusFilesRemaining > 0 ? ` (+${billing.bonusFilesRemaining} bonus)` : ''}`
                 : `${profile.credits} credits available`}
             </p>
           </button>
@@ -1194,7 +1282,32 @@ export default function App() {
               overviewChartPoints={overviewChartPoints}
               billing={billing}
               billingLoading={loadingBilling}
-              onRefreshBilling={() => void refreshBillingSnapshot()}
+              payPerFileJobs={payPerFileJobs}
+              onRefreshBilling={() => {
+                void refreshBillingSnapshot();
+                void refreshPayPerFileJobs();
+              }}
+              onOpenPayPerFile={(jobId) => {
+                setSelectedPayPerFileJobId(jobId || null);
+                navigateTo('pay-per-file');
+              }}
+              onDownloadPayPerFile={async (jobId, format, fileName) => {
+                try {
+                  await downloadPayPerFileResult(jobId, format, fileName);
+                  setToast({
+                    type: 'success',
+                    text: `Downloading cleaned ${format.toUpperCase()} for "${fileName}".`,
+                  });
+                } catch (err) {
+                  setToast({
+                    type: 'error',
+                    text:
+                      err instanceof Error
+                        ? err.message
+                        : 'Download could not be authorized.',
+                  });
+                }
+              }}
               onOpenStartProject={openStartProject}
               onOpenClearData={openQuickCleaner}
               onOpenSandbox={() => navigateTo('sandbox')}
@@ -1203,6 +1316,28 @@ export default function App() {
               onOpenPricing={() => navigateTo('pricing')}
               onOpenReports={() => navigateTo('statistics')}
               formatRelativeTime={formatRelativeTime}
+            />
+          )}
+
+          {/* ==================== $5 ONE-TIME PER FILE VIEW ==================== */}
+          {activeView === 'pay-per-file' && (
+            <PayPerFileWorkflow
+              jobs={payPerFileJobs}
+              jobsLoading={loadingPayPerFileJobs}
+              paymentProviderConfigured={paymentProviderConfigured}
+              initialJobId={selectedPayPerFileJobId}
+              autoVerifyJobId={autoVerifyPayPerFileJobId}
+              onConsumedAutoVerify={() => setAutoVerifyPayPerFileJobId(null)}
+              billing={billing}
+              projects={projects}
+              onJobsChanged={refreshPayPerFileJobs}
+              onBillingChanged={refreshBillingSnapshot}
+              onOpenProjectWorkspace={openProjectWorkspace}
+              onBackToDashboard={() => navigateTo('dashboard')}
+              onContactSupport={(prompt) => {
+                setSupportInitialPrompt(prompt);
+                navigateTo('support', 'tickets');
+              }}
             />
           )}
 
@@ -1298,7 +1433,12 @@ export default function App() {
 
           {/* ==================== REFERRALS VIEW ==================== */}
           {activeView === 'referrals' && (
-            <ReferralsView user={profile} earnedReferrals={earnedReferrals} />
+            <ReferralsView
+              user={profile}
+              earnedReferrals={earnedReferrals}
+              billing={billing}
+              onBillingUpdated={refreshBillingSnapshot}
+            />
           )}
 
           {/* ==================== PRICING VIEW ==================== */}
@@ -1307,6 +1447,10 @@ export default function App() {
               user={profile}
               billing={billing}
               onBillingUpdated={refreshBillingSnapshot}
+              onOpenPayPerFile={() => {
+                setSelectedPayPerFileJobId(null);
+                navigateTo('pay-per-file');
+              }}
               onGoToReferrals={() => navigateTo('referrals')}
               onContactSupport={(planName) => {
                 setSupportInitialPrompt(

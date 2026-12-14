@@ -9,10 +9,16 @@ import multer from 'multer';
 import mammoth from 'mammoth';
 import JSZip from 'jszip';
 import {
+  buildXlsxArrayBuffer,
   matrixToCsvText,
   parseCsvTextToMatrix,
   readXlsxToSheets,
 } from './src/utils/excelWorkbook.ts';
+import { runLocalDeterministicClean } from './src/utils/dataQuality.ts';
+import {
+  computeDataQualityScore,
+  detectDatasetPatternsAndInsights,
+} from './src/utils/dataAnalytics.ts';
 import { validateFileSignature } from './src/utils/fileValidation.ts';
 import {
   generateContentWithRetry,
@@ -1035,6 +1041,456 @@ app.post(
       res.json(snapshot);
     } catch (err) {
       handleRouteError(res, err, '/api/billing/subscription/cancel');
+    }
+  }
+);
+
+app.post(
+  '/api/billing/referral/link',
+  requireFirebaseAuth,
+  rateLimitBilling,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { referrerUid } = (req.body || {}) as { referrerUid?: string };
+      if (!referrerUid || typeof referrerUid !== 'string') {
+        res.status(400).json({
+          error: 'Please provide a valid referrer identifier.',
+          code: 'INVALID_REFERRER_UID',
+          retryable: false,
+        });
+        return;
+      }
+      const result = await saasStore.linkReferral(toSaasAuth(req), referrerUid);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, '/api/billing/referral/link');
+    }
+  }
+);
+
+// ============================================================================
+// $5 ONE-TIME PAYMENT PER FILE ROUTES (Server-Verified Payment + Locked Processing)
+// One successful $5 payment = exactly ONE file-processing job. Never auto-renews.
+// ============================================================================
+function sanitizeDownloadFilename(rawName: string, ext: 'csv' | 'xlsx'): string {
+  const base = path
+    .basename(rawName || 'dataset')
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 80);
+  return `cleaned_${base || 'dataset'}.${ext}`;
+}
+
+function neutralizeCsvFormulaCell(value: unknown): string {
+  const str = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
+app.get(
+  '/api/pay-per-file/jobs',
+  requireFirebaseAuth,
+  rateLimitBilling,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const jobs = await saasStore.listUserPayPerFileJobs(toSaasAuth(req));
+      res.json({
+        jobs,
+        paymentProviderConfigured: saasStore.isPaymentProviderConfigured(),
+      });
+    } catch (err) {
+      handleRouteError(res, err, '/api/pay-per-file/jobs');
+    }
+  }
+);
+
+app.post(
+  '/api/pay-per-file/jobs',
+  requireFirebaseAuth,
+  rateLimitByUid,
+  (req: Request, res: Response, next: NextFunction) => {
+    upload.single('file')(req, res, (err: unknown) => {
+      if (err) {
+        const multerErr = err as { code?: string; message?: string };
+        if (multerErr.code === 'LIMIT_FILE_SIZE') {
+          res.status(400).json({ error: 'File exceeds the 10 MB maximum upload size limit.' });
+          return;
+        }
+        res.status(400).json({ error: multerErr.message || 'File upload failed validation.' });
+        return;
+      }
+      next();
+    });
+  },
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const file = req.file;
+      if (!file || !file.buffer || file.size === 0) {
+        res.status(400).json({
+          error: 'Please upload a non-empty CSV or Excel (.xlsx) file.',
+          code: 'EMPTY_FILE',
+        });
+        return;
+      }
+
+      const originalName =
+        path.basename(file.originalname || '').trim().slice(0, 200) || 'uploaded-dataset.csv';
+      const ext = path.extname(originalName).toLowerCase();
+      if (ext !== '.csv' && ext !== '.xlsx' && ext !== '.xls') {
+        res.status(400).json({
+          error: 'Only CSV and Excel (.xlsx / .xls) files are supported for $5 One-Time Per File processing.',
+          code: 'UNSUPPORTED_FILE_TYPE',
+        });
+        return;
+      }
+
+      const signatureCheck = validateFileSignature(file.buffer, ext);
+      if (!signatureCheck.valid) {
+        res.status(400).json({
+          error: signatureCheck.error || 'Uploaded file failed security signature validation.',
+          code: 'INVALID_FILE_SIGNATURE',
+        });
+        return;
+      }
+
+      const fileType: 'csv' | 'xlsx' = ext === '.csv' ? 'csv' : 'xlsx';
+      let nonEmptyMatrix: unknown[][] = [];
+
+      if (fileType === 'csv') {
+        const rawCsvText = file.buffer.toString('utf-8').replace(/^\uFEFF/, '');
+        if (!rawCsvText.trim()) {
+          res.status(400).json({ error: 'The uploaded CSV file is empty.', code: 'EMPTY_FILE' });
+          return;
+        }
+        nonEmptyMatrix = parseCsvTextToMatrix(rawCsvText);
+      } else {
+        let parsedWorkbook: Awaited<ReturnType<typeof readXlsxToSheets>>;
+        try {
+          parsedWorkbook = await readXlsxToSheets(file.buffer, 20);
+        } catch (xlsxErr) {
+          res.status(400).json({
+            error:
+              xlsxErr instanceof Error
+                ? xlsxErr.message
+                : `Could not read "${originalName}". Please re-save as .xlsx or .csv and try again.`,
+            code: 'INVALID_SPREADSHEET',
+          });
+          return;
+        }
+
+        for (const sName of parsedWorkbook.sheetNames) {
+          const candidateMatrix = parsedWorkbook.sheets[sName] || [];
+          const filtered = candidateMatrix.filter(
+            (row) => Array.isArray(row) && row.some((cell) => String(cell ?? '').trim() !== '')
+          );
+          if (filtered.length > 0) {
+            nonEmptyMatrix = filtered;
+            break;
+          }
+        }
+      }
+
+      if (nonEmptyMatrix.length < 2) {
+        res.status(400).json({
+          error: 'The spreadsheet must include a header row and at least 1 data row.',
+          code: 'EMPTY_SPREADSHEET',
+        });
+        return;
+      }
+
+      const headerRow = nonEmptyMatrix[0] as unknown[];
+      const columns = deduplicateColumns(headerRow, 40);
+      const rows: Record<string, string>[] = nonEmptyMatrix.slice(1, 301).map((r) => {
+        const arr = r as unknown[];
+        const rec: Record<string, string> = {};
+        columns.forEach((col, idx) => {
+          rec[col] = formatCellValue(arr[idx]);
+        });
+        return rec;
+      });
+
+      const rawCsv = matrixToCsvText([
+        columns,
+        ...rows.map((r) => columns.map((c) => r[c] ?? '')),
+      ]);
+      const qualityBefore = computeDataQualityScore(columns, rows).score;
+
+      const job = await saasStore.createPayPerFileJob(toSaasAuth(req), {
+        fileName: originalName,
+        fileType,
+        fileSize: file.size,
+        columns,
+        rows,
+        rawCsvText: rawCsv,
+        qualityScoreBefore: qualityBefore,
+      });
+
+      res.status(201).json({
+        job,
+        paymentProviderConfigured: saasStore.isPaymentProviderConfigured(),
+      });
+    } catch (err) {
+      handleRouteError(res, err, '/api/pay-per-file/jobs');
+    }
+  }
+);
+
+app.get(
+  '/api/pay-per-file/jobs/:jobId',
+  requireFirebaseAuth,
+  rateLimitBilling,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const jobId = String(req.params.jobId || '').trim();
+      const job = await saasStore.getUserPayPerFileJob(toSaasAuth(req), jobId);
+      res.json({
+        job,
+        paymentProviderConfigured: saasStore.isPaymentProviderConfigured(),
+      });
+    } catch (err) {
+      handleRouteError(res, err, '/api/pay-per-file/jobs/:jobId');
+    }
+  }
+);
+
+app.post(
+  '/api/pay-per-file/jobs/:jobId/checkout',
+  requireFirebaseAuth,
+  rateLimitBilling,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const jobId = String(req.params.jobId || '').trim();
+      const result = await saasStore.createPayPerFileCheckoutSession(toSaasAuth(req), {
+        jobId,
+        appBaseUrl: resolveAppBaseUrl(req),
+      });
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, '/api/pay-per-file/jobs/:jobId/checkout');
+    }
+  }
+);
+
+app.post(
+  '/api/pay-per-file/jobs/:jobId/verify',
+  requireFirebaseAuth,
+  rateLimitBilling,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const jobId = String(req.params.jobId || '').trim();
+      const job = await saasStore.verifyPayPerFilePaymentOnServer(toSaasAuth(req), jobId);
+      res.json({
+        job,
+        paymentProviderConfigured: saasStore.isPaymentProviderConfigured(),
+      });
+    } catch (err) {
+      handleRouteError(res, err, '/api/pay-per-file/jobs/:jobId/verify');
+    }
+  }
+);
+
+app.post(
+  '/api/pay-per-file/jobs/:jobId/process',
+  requireFirebaseAuth,
+  rateLimitByUid,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const jobId = String(req.params.jobId || '').trim();
+    const authCtx = toSaasAuth(req);
+    let claimed = false;
+    try {
+      const claim = await saasStore.claimPayPerFileJobForProcessing(authCtx, jobId);
+      if (claim.alreadyCompleted) {
+        res.json({ job: claim.job });
+        return;
+      }
+      claimed = true;
+
+      // Step 1: Deterministic high-precision cleaning (deduplication, dates, contacts, casing, missing flags)
+      const cleaned = runLocalDeterministicClean(claim.rawCsvText, {
+        deduplicate: true,
+        standardizeDates: true,
+        normalizeContacts: true,
+        fixCasing: true,
+        flagMissing: true,
+      });
+
+      const qualityBefore = claim.job.qualityScoreBefore || computeDataQualityScore(
+        claim.job.originalColumns,
+        claim.job.originalRows
+      ).score;
+      const qualityAfter = computeDataQualityScore(cleaned.columns, cleaned.rows).score;
+      const deterministicInsights = detectDatasetPatternsAndInsights(
+        cleaned.columns,
+        cleaned.rows
+      ).map((item) => `${item.title}: ${item.detail}`);
+
+      let finalSummary = cleaned.summary;
+      let finalInsights = deterministicInsights.slice(0, 6);
+
+      // Step 2: Optional Gemini executive AI analysis summary (strictly grounded on cleaned preview)
+      if (process.env.GEMINI_API_KEY && cleaned.columns.length > 0 && cleaned.rows.length > 0) {
+        try {
+          const sampleRowsCsv = matrixToCsvText([
+            cleaned.columns,
+            ...cleaned.rows.slice(0, 25).map((r) => cleaned.columns.map((c) => r[c] ?? '')),
+          ]);
+          const prompt = `You are a senior data analyst reviewing a freshly cleaned spreadsheet ("${claim.job.fileName}").
+Cleaning stats: originalRows=${cleaned.stats.originalRows}, cleanedRows=${cleaned.stats.cleanedRows}, duplicatesRemoved=${cleaned.stats.duplicatesRemoved}, fieldsNormalized=${cleaned.stats.fieldsNormalized}, missingFlagged=${cleaned.stats.missingFlagged}, qualityScoreBefore=${qualityBefore}, qualityScoreAfter=${qualityAfter}.
+Return ONLY valid JSON with:
+- "summary": 2-sentence plain-English executive summary of what was cleaned and the dataset's readiness.
+- "insights": array of 3 to 5 concise, data-grounded analytical observations strictly based on the provided sample.
+
+Cleaned dataset sample (CSV):
+${truncateUtf8Bytes(sampleRowsCsv, 8000)}`;
+
+          const ai = getGeminiClient();
+          const aiResponse = await generateContentWithRetry(
+            ai,
+            {
+              model: resolvePrimaryGeminiModel(),
+              contents: prompt,
+              config: {
+                temperature: 0.15,
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    summary: { type: Type.STRING },
+                    insights: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                  },
+                  required: ['summary', 'insights'],
+                },
+              },
+            },
+            { maxRetries: 1, routeLabel: '/api/pay-per-file/jobs/:jobId/process' }
+          );
+
+          const parsedAi = parseJsonSafely<{ summary?: string; insights?: string[] }>(
+            aiResponse.text,
+            {}
+          );
+          if (typeof parsedAi.summary === 'string' && parsedAi.summary.trim().length > 12) {
+            finalSummary = parsedAi.summary.trim();
+          }
+          if (Array.isArray(parsedAi.insights)) {
+            const cleanAiInsights = parsedAi.insights
+              .map((s) => String(s || '').trim())
+              .filter((s) => s.length > 0)
+              .slice(0, 5);
+            if (cleanAiInsights.length > 0) {
+              finalInsights = [
+                ...cleanAiInsights,
+                ...deterministicInsights.slice(0, 2),
+              ].slice(0, 7);
+            }
+          }
+        } catch (aiErr) {
+          console.warn('Optional Gemini insight enrichment skipped for pay-per-file job:', aiErr);
+        }
+      }
+
+      const completedJob = await saasStore.completePayPerFileJob(authCtx, jobId, {
+        cleanedColumns: cleaned.columns,
+        cleanedRows: cleaned.rows,
+        cleaningSummary: finalSummary,
+        analysisInsights: finalInsights,
+        changes: cleaned.changes.slice(0, 40),
+        stats: cleaned.stats,
+        qualityScoreBefore: qualityBefore,
+        qualityScoreAfter: qualityAfter,
+      });
+
+      res.json({ job: completedJob });
+    } catch (err) {
+      if (claimed) {
+        const msg = err instanceof Error ? err.message : 'File processing failed unexpectedly.';
+        await saasStore.failPayPerFileJob(authCtx, jobId, msg).catch(() => {});
+      }
+      handleRouteError(res, err, '/api/pay-per-file/jobs/:jobId/process');
+    }
+  }
+);
+
+app.get(
+  '/api/pay-per-file/jobs/:jobId/download',
+  requireFirebaseAuth,
+  rateLimitBilling,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const jobId = String(req.params.jobId || '').trim();
+      const formatRaw = String(req.query.format || 'csv').trim().toLowerCase();
+      if (formatRaw !== 'csv' && formatRaw !== 'xlsx') {
+        res.status(400).json({
+          error: 'Download format must be "csv" or "xlsx".',
+          code: 'INVALID_DOWNLOAD_FORMAT',
+        });
+        return;
+      }
+
+      const authorized = await saasStore.getAuthorizedPayPerFileDownload(
+        toSaasAuth(req),
+        jobId
+      );
+
+      if (formatRaw === 'xlsx') {
+        const xlsxBuffer = await buildXlsxArrayBuffer([
+          {
+            name: 'Cleaned Data',
+            columns: authorized.cleanedColumns,
+            rows: authorized.cleanedRows,
+          },
+        ]);
+        const safeName = sanitizeDownloadFilename(authorized.fileName, 'xlsx');
+        res.setHeader(
+          'Content-Type',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        );
+        res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(Buffer.from(xlsxBuffer));
+        return;
+      }
+
+      const csvMatrix: unknown[][] = [
+        authorized.cleanedColumns,
+        ...authorized.cleanedRows.map((row) =>
+          authorized.cleanedColumns.map((col) => neutralizeCsvFormulaCell(row[col] ?? ''))
+        ),
+      ];
+      const csvText = matrixToCsvText(csvMatrix);
+      const safeName = sanitizeDownloadFilename(authorized.fileName, 'csv');
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(`\uFEFF${csvText}`);
+    } catch (err) {
+      handleRouteError(res, err, '/api/pay-per-file/jobs/:jobId/download');
+    }
+  }
+);
+
+app.post(
+  '/api/pay-per-file/jobs/:jobId/link-project',
+  requireFirebaseAuth,
+  rateLimitBilling,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const jobId = String(req.params.jobId || '').trim();
+      const { projectId } = (req.body || {}) as { projectId?: string };
+      if (!projectId || typeof projectId !== 'string') {
+        res.status(400).json({ error: 'Valid projectId is required.', code: 'INVALID_PROJECT_ID' });
+        return;
+      }
+      const summary = await saasStore.linkPayPerFileJobProject(toSaasAuth(req), jobId, projectId);
+      res.json({ job: summary });
+    } catch (err) {
+      handleRouteError(res, err, '/api/pay-per-file/jobs/:jobId/link-project');
     }
   }
 );

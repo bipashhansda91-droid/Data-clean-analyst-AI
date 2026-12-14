@@ -1,9 +1,12 @@
+import { auth } from '../firebase';
 import { apiClient } from '../api/client';
 import {
   DEFAULT_PUBLIC_PLANS,
   PLAN_ORDER,
   type AdminDashboardSnapshot,
   type AdminPlanConfig,
+  type PayPerFileJobDetail,
+  type PayPerFileJobSummary,
   type PublicPlanConfig,
   type SaasPlanId,
   type UserBillingSnapshot,
@@ -94,6 +97,14 @@ export async function cancelActiveSubscription(): Promise<UserBillingSnapshot> {
   );
 }
 
+export interface LinkReferralResponse {
+  linked: boolean;
+  alreadyLinked: boolean;
+  rewardGranted: boolean;
+  filesProgress: number;
+  requiredFiles: number;
+}
+
 /**
  * Verifies export format entitlements authoritatively on the server (e.g. paid-only PDF/DOCX).
  */
@@ -105,6 +116,167 @@ export async function authorizeExportFormat(
     { format },
     { maxRetries: 0 }
   );
+}
+
+/**
+ * Links a verified user's referrer UID on the backend so that when the referred friend
+ * uses 2 files, the referrer receives +1 bonus file (one-time per referred friend).
+ */
+export async function linkReferralOnServer(
+  referrerUid: string
+): Promise<LinkReferralResponse> {
+  return apiClient.post<LinkReferralResponse>(
+    '/api/billing/referral/link',
+    { referrerUid },
+    { maxRetries: 1, dedupeKey: `/api/billing/referral/link:${referrerUid}` }
+  );
+}
+
+// ============================================================================
+// $5 ONE-TIME PAYMENT PER FILE CLIENT API (Server-Verified Payment + Authorized Download)
+// ============================================================================
+
+export interface PayPerFileJobsResponse {
+  jobs: PayPerFileJobSummary[];
+  paymentProviderConfigured: boolean;
+}
+
+export interface PayPerFileJobDetailResponse {
+  job: PayPerFileJobDetail;
+  paymentProviderConfigured: boolean;
+}
+
+export interface PayPerFileCheckoutResponse {
+  checkoutUrl: string;
+  sessionId: string;
+  jobId: string;
+}
+
+export async function fetchPayPerFileJobs(): Promise<PayPerFileJobsResponse> {
+  return apiClient.get<PayPerFileJobsResponse>('/api/pay-per-file/jobs', { maxRetries: 1 });
+}
+
+export async function uploadPayPerFileJob(file: File): Promise<PayPerFileJobDetailResponse> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in to upload a file.');
+  }
+  const token = await user.getIdToken();
+  const formData = new FormData();
+  formData.append('file', file);
+
+  const response = await fetch('/api/pay-per-file/jobs', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: formData,
+  });
+
+  const payload = (await response.json().catch(() => ({}))) as Partial<PayPerFileJobDetailResponse> & {
+    error?: string;
+  };
+  if (!response.ok || !payload.job) {
+    throw new Error(payload.error || 'Could not upload file for $5 processing.');
+  }
+  return {
+    job: payload.job,
+    paymentProviderConfigured: Boolean(payload.paymentProviderConfigured),
+  };
+}
+
+export async function fetchPayPerFileJobDetail(jobId: string): Promise<PayPerFileJobDetailResponse> {
+  return apiClient.get<PayPerFileJobDetailResponse>(
+    `/api/pay-per-file/jobs/${encodeURIComponent(jobId)}`,
+    { maxRetries: 1 }
+  );
+}
+
+export async function createPayPerFileCheckout(jobId: string): Promise<PayPerFileCheckoutResponse> {
+  return apiClient.post<PayPerFileCheckoutResponse>(
+    `/api/pay-per-file/jobs/${encodeURIComponent(jobId)}/checkout`,
+    {},
+    { maxRetries: 0, dedupeKey: `/api/pay-per-file/jobs/${jobId}/checkout` }
+  );
+}
+
+export async function verifyPayPerFilePayment(jobId: string): Promise<PayPerFileJobDetailResponse> {
+  return apiClient.post<PayPerFileJobDetailResponse>(
+    `/api/pay-per-file/jobs/${encodeURIComponent(jobId)}/verify`,
+    {},
+    { maxRetries: 1, dedupeKey: `/api/pay-per-file/jobs/${jobId}/verify` }
+  );
+}
+
+export async function processPayPerFileJob(jobId: string): Promise<{ job: PayPerFileJobDetail }> {
+  return apiClient.post<{ job: PayPerFileJobDetail }>(
+    `/api/pay-per-file/jobs/${encodeURIComponent(jobId)}/process`,
+    {},
+    { maxRetries: 0, dedupeKey: `/api/pay-per-file/jobs/${jobId}/process` }
+  );
+}
+
+export async function linkPayPerFileJobToProject(
+  jobId: string,
+  projectId: string
+): Promise<{ job: PayPerFileJobSummary }> {
+  return apiClient.post<{ job: PayPerFileJobSummary }>(
+    `/api/pay-per-file/jobs/${encodeURIComponent(jobId)}/link-project`,
+    { projectId },
+    { maxRetries: 0 }
+  );
+}
+
+/**
+ * Downloads a processed file strictly using an authenticated Firebase Bearer token.
+ * Never exposes public unauthenticated file URLs.
+ */
+export async function downloadPayPerFileResult(
+  jobId: string,
+  format: 'csv' | 'xlsx',
+  fallbackFileName?: string
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in to download your processed file.');
+  }
+  const token = await user.getIdToken();
+  const response = await fetch(
+    `/api/pay-per-file/jobs/${encodeURIComponent(jobId)}/download?format=${encodeURIComponent(format)}`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    }
+  );
+
+  if (!response.ok) {
+    const errPayload = (await response.json().catch(() => ({}))) as { error?: string };
+    throw new Error(
+      errPayload.error || 'Download could not be authorized. Please verify payment status.'
+    );
+  }
+
+  const blob = await response.blob();
+  const contentDisposition = response.headers.get('Content-Disposition') || '';
+  const match = contentDisposition.match(/filename="([^"]+)"/i);
+  const safeBase = (fallbackFileName || 'dataset')
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^a-zA-Z0-9._-]+/g, '_');
+  const fileName = match?.[1] || `cleaned_${safeBase || 'dataset'}.${format}`;
+
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = fileName;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 // ============================================================================

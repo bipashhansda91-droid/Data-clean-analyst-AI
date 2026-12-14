@@ -1,4 +1,6 @@
-export type SaasPlanId = 'free' | 'small' | 'medium' | 'long' | 'very_long';
+export type SaasPlanId = 'free' | 'day_pass' | 'small' | 'medium' | 'long' | 'very_long';
+
+export type BillingInterval = 'free' | 'day' | 'month';
 
 export type SubscriptionStatus =
   | 'active'
@@ -16,11 +18,12 @@ export interface PublicPlanConfig {
   name: string;
   tagline: string;
   monthlyPriceUsd: number;
+  billingInterval: BillingInterval;
   monthlyInputTokens: number;
   monthlyOutputTokens: number;
-  /** Paid plans use dailyFileLimit (2/day, no monthly file limit). Free plan uses null here and total free limit = 3. */
+  /** Paid plans use dailyFileLimit (Day Pass: 1/day; Monthly plans: 2/day, no monthly file limit). Free plan uses null here and total free limit = 1. */
   dailyFileLimit: number | null;
-  /** Only Free plan uses this field as a total one-time file limit (3 files total, not per month). Paid plans have null. */
+  /** Only Free plan uses this field as a total one-time file limit (1 file total, not per month). Paid plans have null. */
   monthlyFileLimit: number | null;
   isPopular: boolean;
   features: string[];
@@ -38,27 +41,60 @@ export interface AdminPlanConfig extends PublicPlanConfig {
   aiProcessingPaused: boolean;
 }
 
-export const PLAN_ORDER: SaasPlanId[] = ['free', 'small', 'medium', 'long', 'very_long'];
+export const PLAN_ORDER: SaasPlanId[] = [
+  'free',
+  'day_pass',
+  'small',
+  'medium',
+  'long',
+  'very_long',
+];
+
+export const REFERRAL_REQUIRED_FRIEND_FILES = 2;
+export const REFERRAL_ONE_TIME_BONUS_FILES = 1;
+export const PAY_PER_FILE_PRICE_USD = 5;
 
 export const DEFAULT_PUBLIC_PLANS: Record<SaasPlanId, PublicPlanConfig> = {
   free: {
     id: 'free',
     name: 'Free',
-    tagline: 'Essential AI data cleaning to get started',
+    tagline: 'Try AI data cleaning with 1 free file',
     monthlyPriceUsd: 0,
+    billingInterval: 'free',
     monthlyInputTokens: 10_000,
     monthlyOutputTokens: 2_000,
     dailyFileLimit: null,
-    monthlyFileLimit: 3,
+    monthlyFileLimit: 1,
     isPopular: false,
     allowPdfDocxExport: false,
     maxFileSizeMb: 10,
     features: [
-      'Basic Data Cleaning',
-      'Basic Data Analysis',
+      '1 File Total (One-Time Allowance)',
+      'Refer a Friend (2 Files Used) → +1 Bonus File',
+      'Basic Data Cleaning & Analysis',
       'Duplicate Detection',
-      'Basic Report Generation',
       'CSV and Excel Upload',
+    ],
+  },
+  day_pass: {
+    id: 'day_pass',
+    name: 'Pay Per File',
+    tagline: 'Pay once, process one file. Pay again for your next file.',
+    monthlyPriceUsd: 5,
+    billingInterval: 'day',
+    monthlyInputTokens: 10_000,
+    monthlyOutputTokens: 2_000,
+    dailyFileLimit: 1,
+    monthlyFileLimit: null,
+    isPopular: false,
+    allowPdfDocxExport: false,
+    maxFileSizeMb: 10,
+    features: [
+      '$5 USD One-Time Payment Per File',
+      'No Subscription — Never Auto-Renewed',
+      'AI Cleaning, Analysis & Before/After Preview',
+      'CSV and Excel Upload & Secure Download',
+      'Pay Again Only When You Need Another File',
     ],
   },
   small: {
@@ -66,6 +102,7 @@ export const DEFAULT_PUBLIC_PLANS: Record<SaasPlanId, PublicPlanConfig> = {
     name: 'Small',
     tagline: 'Daily data cleaning for solo analysts',
     monthlyPriceUsd: 99,
+    billingInterval: 'month',
     monthlyInputTokens: 10_000,
     monthlyOutputTokens: 2_000,
     dailyFileLimit: 2,
@@ -87,6 +124,7 @@ export const DEFAULT_PUBLIC_PLANS: Record<SaasPlanId, PublicPlanConfig> = {
     name: 'Medium',
     tagline: 'Advanced cleaning, analysis & PDF/DOCX exports',
     monthlyPriceUsd: 299,
+    billingInterval: 'month',
     monthlyInputTokens: 100_000,
     monthlyOutputTokens: 10_000,
     dailyFileLimit: 2,
@@ -108,6 +146,7 @@ export const DEFAULT_PUBLIC_PLANS: Record<SaasPlanId, PublicPlanConfig> = {
     name: 'Long',
     tagline: 'Deep AI analysis for large operational datasets',
     monthlyPriceUsd: 599,
+    billingInterval: 'month',
     monthlyInputTokens: 500_000,
     monthlyOutputTokens: 50_000,
     dailyFileLimit: 2,
@@ -130,6 +169,7 @@ export const DEFAULT_PUBLIC_PLANS: Record<SaasPlanId, PublicPlanConfig> = {
     name: 'Very Long',
     tagline: 'Enterprise-scale datasets & premium batch analytics',
     monthlyPriceUsd: 999,
+    billingInterval: 'month',
     monthlyInputTokens: 1_000_000,
     monthlyOutputTokens: 100_000,
     dailyFileLimit: 2,
@@ -151,8 +191,18 @@ export const DEFAULT_PUBLIC_PLANS: Record<SaasPlanId, PublicPlanConfig> = {
 
 export function normalizePlanId(raw: string | undefined | null): SaasPlanId {
   const val = String(raw || 'free').trim().toLowerCase();
-  if (val === 'free' || val === 'small' || val === 'medium' || val === 'long' || val === 'very_long') {
+  if (
+    val === 'free' ||
+    val === 'day_pass' ||
+    val === 'small' ||
+    val === 'medium' ||
+    val === 'long' ||
+    val === 'very_long'
+  ) {
     return val;
+  }
+  if (val === 'daypass' || val === 'daily' || val === 'day' || val === 'per_day' || val === 'perday') {
+    return 'day_pass';
   }
   if (val === 'pro') return 'medium';
   if (val === 'enterprise') return 'very_long';
@@ -161,6 +211,10 @@ export function normalizePlanId(raw: string | undefined | null): SaasPlanId {
 
 export function isPaidPlan(planId: SaasPlanId): boolean {
   return planId !== 'free';
+}
+
+export function isDayPassPlan(planId: SaasPlanId): boolean {
+  return planId === 'day_pass';
 }
 
 /**
@@ -209,6 +263,7 @@ export interface UserBillingSnapshot {
   planId: SaasPlanId;
   planName: string;
   monthlyPriceUsd: number;
+  billingInterval: BillingInterval;
   subscriptionStatus: SubscriptionStatus;
   cancelAtPeriodEnd: boolean;
   billingCycleStart: string;
@@ -220,16 +275,23 @@ export interface UserBillingSnapshot {
   monthlyOutputTokensUsed: number;
   monthlyOutputTokensRemaining: number;
   isPaidPlan: boolean;
-  /** Paid users: daily allowance (2/day, resets 12:00 AM Asia/Kolkata). Free users: null. */
+  /** Paid users: daily allowance (Day Pass: 1/day; Monthly: 2/day, resets 12:00 AM Asia/Kolkata). Free users: null. */
   dailyFilesLimit: number | null;
   dailyFilesUsed: number;
   dailyFilesRemaining: number | null;
   dailyResetTimezone: 'Asia/Kolkata';
   nextDailyResetAt: string;
-  /** Free users: total one-time file allowance (3 files total, does not reset monthly). Paid users: null. */
+  /** Free users: total one-time file allowance (1 file total, does not reset monthly). Paid users: null. */
   monthlyFilesLimit: number | null;
   monthlyFilesUsed: number;
   monthlyFilesRemaining: number | null;
+  /** Bonus file credits earned via referral (+1 one-time when a referred friend uses 2 files). */
+  bonusFilesRemaining: number;
+  referralBonusFilesEarned: number;
+  qualifiedReferralsCount: number;
+  referredByLinked: boolean;
+  referralFilesProgress: number;
+  referralRewardGranted: boolean;
   paymentProviderConfigured: boolean;
   aiGloballyPaused: boolean;
   recentUsage: PublicUsageRecord[];
@@ -255,7 +317,67 @@ export interface PublicPaymentRecord {
   currency: string;
   status: PaymentStatus;
   eventType: string;
+  jobId?: string;
+  fileName?: string;
   createdAt: string;
+}
+
+export type PayPerFilePaymentStatus = 'unpaid' | 'pending' | 'paid' | 'failed';
+
+export type PayPerFileProcessingStatus =
+  | 'locked'
+  | 'unlocked'
+  | 'processing'
+  | 'completed'
+  | 'failed';
+
+export interface PayPerFileChangeItem {
+  rowIndex: number;
+  column: string;
+  before: string;
+  after: string;
+  reason: string;
+}
+
+export interface PayPerFileJobSummary {
+  id: string;
+  uid: string;
+  fileName: string;
+  fileType: 'csv' | 'xlsx';
+  fileSize: number;
+  priceUsd: number;
+  currency: string;
+  paymentStatus: PayPerFilePaymentStatus;
+  processingStatus: PayPerFileProcessingStatus;
+  originalRowCount: number;
+  originalColumnCount: number;
+  cleanedRowCount: number;
+  issuesFixed: number;
+  qualityScoreBefore: number;
+  qualityScoreAfter: number;
+  cleaningSummary: string;
+  linkedProjectId: string;
+  paidAt: string | null;
+  processedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PayPerFileJobDetail extends PayPerFileJobSummary {
+  originalColumns: string[];
+  originalRows: Record<string, string>[];
+  cleanedColumns: string[];
+  cleanedRows: Record<string, string>[];
+  analysisInsights: string[];
+  changes: PayPerFileChangeItem[];
+  stats: {
+    originalRows: number;
+    cleanedRows: number;
+    duplicatesRemoved: number;
+    fieldsNormalized: number;
+    missingFlagged: number;
+  };
+  lastError: string;
 }
 
 export interface AdminUserRecord {

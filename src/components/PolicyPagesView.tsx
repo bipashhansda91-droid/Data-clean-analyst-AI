@@ -444,10 +444,10 @@ export function PolicyPagesView({
               )}
             </div>
             <p className={`text-sm leading-relaxed ${mutedClass}`}>
-              DataClean AI offers five subscription tiers with transparent monthly pricing, separate monthly Input and Output token allowances, and clearly defined file limits:
+              DataClean AI offers six transparent plans — a $0 Free tier, a $5 per-day buy option (Day Pass), and four monthly subscription tiers — with separate Input and Output token allowances and clear file limits:
             </p>
 
-            {/* Exact 5-Plan Table (Synced live from PublicPlanConfig — NEVER exposes internal budgets) */}
+            {/* Exact 6-Plan Table (Synced live from PublicPlanConfig — NEVER exposes internal budgets) */}
             <div className={`overflow-x-auto rounded-xl border ${isDark ? 'border-white/12' : 'border-slate-200'}`}>
               <table className="w-full text-left border-collapse text-xs sm:text-sm">
                 <thead>
@@ -459,7 +459,7 @@ export function PolicyPagesView({
                     }
                   >
                     <th className="py-3 px-4 font-bold">Plan</th>
-                    <th className="py-3 px-3 font-bold">Monthly Price</th>
+                    <th className="py-3 px-3 font-bold">Price</th>
                     <th className="py-3 px-3 font-bold">Input Tokens</th>
                     <th className="py-3 px-3 font-bold">Output Tokens</th>
                     <th className="py-3 px-3 font-bold">File Allowance</th>
@@ -468,10 +468,17 @@ export function PolicyPagesView({
                 </thead>
                 <tbody className={`divide-y ${isDark ? 'divide-white/10' : 'divide-slate-100'}`}>
                   {plans.map((plan) => {
+                    const isDayPass = plan.id === 'day_pass' || plan.billingInterval === 'day';
                     const fileAllowance =
                       plan.dailyFileLimit !== null
-                        ? `${plan.dailyFileLimit} files/day`
-                        : `${plan.monthlyFileLimit ?? 3} files total`;
+                        ? `${plan.dailyFileLimit} ${plan.dailyFileLimit === 1 ? 'file' : 'files'}/day`
+                        : `${plan.monthlyFileLimit ?? 1} ${(plan.monthlyFileLimit ?? 1) === 1 ? 'file' : 'files'} total`;
+                    const priceLabel =
+                      plan.billingInterval === 'day'
+                        ? `$${plan.monthlyPriceUsd}/day`
+                        : plan.billingInterval === 'free'
+                          ? '$0 (one-time)'
+                          : `$${plan.monthlyPriceUsd}/month`;
                     return (
                       <tr key={plan.id} className={isDark ? 'hover:bg-white/[0.03]' : 'hover:bg-slate-50/70'}>
                         <td className="py-3.5 px-4 font-bold whitespace-nowrap align-top">
@@ -481,15 +488,20 @@ export function PolicyPagesView({
                               Popular
                             </span>
                           )}
+                          {isDayPass && (
+                            <span className="ml-2 inline-block text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-600 text-white">
+                              Per-Day
+                            </span>
+                          )}
                         </td>
                         <td className={`py-3.5 px-3 font-mono font-bold whitespace-nowrap align-top ${isDark ? 'text-cyan-200' : 'text-indigo-700'}`}>
-                          ${plan.monthlyPriceUsd}/month
+                          {priceLabel}
                         </td>
                         <td className="py-3.5 px-3 font-mono whitespace-nowrap align-top">
-                          {formatNumber(plan.monthlyInputTokens)}/month
+                          {formatNumber(plan.monthlyInputTokens)}/{isDayPass ? 'pass' : 'month'}
                         </td>
                         <td className="py-3.5 px-3 font-mono whitespace-nowrap align-top">
-                          {formatNumber(plan.monthlyOutputTokens)}/month
+                          {formatNumber(plan.monthlyOutputTokens)}/{isDayPass ? 'pass' : 'month'}
                         </td>
                         <td className="py-3.5 px-3 font-mono font-semibold whitespace-nowrap align-top">
                           {fileAllowance}
@@ -515,17 +527,23 @@ export function PolicyPagesView({
           <section className="space-y-2.5">
             <h2 className={headingClass}>
               <FileText className="w-5 h-5 text-indigo-500 shrink-0" />
-              <span>2. File Allowance &amp; Monthly Token Reset Rules</span>
+              <span>2. File Allowance, Per-Day Pass &amp; Referral Bonus Rules</span>
             </h2>
             <ul className={`list-disc pl-5 space-y-2 text-sm leading-relaxed ${mutedClass}`}>
               <li>
-                <strong>Paid Plan Daily File Limit:</strong> Paid plans (Small, Medium, Long, Very Long) allow <strong>2 files per day</strong> with no monthly file cap. The daily counter resets automatically at <strong>12:00 AM Asia/Kolkata (IST)</strong>. Unused daily files do not carry forward to the following day.
+                <strong>Free ($0) Plan File Limit:</strong> The Free plan allows <strong>1 file total</strong> (one-time allowance, not per month).
               </li>
               <li>
-                <strong>Free Plan File Limit:</strong> The Free plan allows <strong>3 files total</strong> (one-time allowance, not per month).
+                <strong>$5 Day Pass (Per-Day Buy Option):</strong> A one-time <strong>$5 per-day purchase</strong> granting <strong>1 file</strong> valid for 24 hours with no recurring monthly subscription. You can purchase a new Day Pass on any day you need to process a file.
               </li>
               <li>
-                <strong>Separate Input &amp; Output Tokens:</strong> Monthly Input Tokens and Monthly Output Tokens are tracked separately based on actual AI API usage, reset each monthly billing cycle, and AI processing pauses until renewal or upgrade if either token balance reaches zero.
+                <strong>Monthly Paid Plan Daily File Limit:</strong> Monthly subscriptions (Small, Medium, Long, Very Long) allow <strong>2 files per day</strong> with no monthly file cap, resetting automatically at <strong>12:00 AM Asia/Kolkata (IST)</strong>. Unused daily files do not carry forward.
+              </li>
+              <li>
+                <strong>Referral Bonus Rule:</strong> When you refer a friend and they process <strong>2 files</strong>, you automatically receive <strong>+1 bonus file</strong> (awarded strictly one time per referred friend).
+              </li>
+              <li>
+                <strong>Separate Input &amp; Output Tokens:</strong> Input Tokens and Output Tokens are tracked separately based on actual AI API usage, reset each billing cycle, and AI processing pauses until renewal or upgrade if either token balance reaches zero.
               </li>
             </ul>
           </section>
@@ -537,10 +555,10 @@ export function PolicyPagesView({
             </h2>
             <ul className={`list-disc pl-5 space-y-2 text-sm leading-relaxed ${mutedClass}`}>
               <li>
-                <strong>Billing Cycle:</strong> Paid subscriptions run on a <strong>monthly recurring billing cycle</strong> (each cycle spans one monthly period from activation/renewal).
+                <strong>Billing Cycle:</strong> The <strong>$5 Day Pass</strong> is a one-time 24-hour purchase with no automatic renewal. Monthly paid subscriptions run on a <strong>monthly recurring billing cycle</strong>.
               </li>
               <li>
-                <strong>Payment Processing &amp; Activation:</strong> When live billing is enabled, payments are processed through <strong>Stripe Checkout</strong>. Paid subscriptions are activated and renewed solely upon cryptographically verified Stripe server webhooks — never from unverified client redirects.
+                <strong>Payment Processing &amp; Activation:</strong> When live billing is enabled, payments are processed through <strong>Stripe Checkout</strong>. Day Passes and paid subscriptions are activated solely upon cryptographically verified Stripe server webhooks — never from unverified client redirects.
               </li>
               <li>
                 <strong>Automatic Renewal:</strong> Unless you cancel before your renewal date, paid subscriptions renew automatically at the start of each new monthly billing cycle and reset your monthly token allowances.

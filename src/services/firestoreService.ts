@@ -252,7 +252,7 @@ export async function ensureUserProfile(
 export async function redeemReferralCode(
   currentUser: UserProfile,
   rawCodeInput: string
-): Promise<{ referrerName: string; code: string }> {
+): Promise<{ referrerName: string; referrerUid: string; code: string }> {
   const code = rawCodeInput.trim().toUpperCase();
 
   if (!BLUEPRINT_LIMITS.REFERRAL_CODE_REGEX.test(code)) {
@@ -330,7 +330,7 @@ export async function redeemReferralCode(
     targetUid: codeData.referrerUid,
     action: 'referral_verified',
     details: truncate(
-      `Verified referral ${code} redeemed by ${currentUser.email} (+2 credits to referrer)`,
+      `Verified referral ${code} redeemed by ${currentUser.email} (+1 bonus file unlocked once friend uses 2 files)`,
       BLUEPRINT_LIMITS.AUDIT_DETAILS_MAX
     ),
     creditDelta: BLUEPRINT_LIMITS.REFERRAL_REWARD_CREDITS,
@@ -339,7 +339,7 @@ export async function redeemReferralCode(
 
   try {
     await batch.commit();
-    return { referrerName: codeData.referrerName, code };
+    return { referrerName: codeData.referrerName, referrerUid: codeData.referrerUid, code };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, referralPath);
   }
