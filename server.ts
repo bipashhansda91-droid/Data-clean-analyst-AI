@@ -46,12 +46,34 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // Load Firebase projectId for cryptographic ID token verification (zero IAM required)
-const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
-let firebaseProjectId = '';
-if (fs.existsSync(firebaseConfigPath)) {
-  const cfg = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8'));
-  firebaseProjectId = cfg.projectId || '';
+function resolveFirebaseProjectId(): string {
+  const candidatePaths = [
+    path.resolve(__dirname, 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
+  ];
+
+  for (const candidatePath of candidatePaths) {
+    try {
+      if (fs.existsSync(candidatePath)) {
+        const cfg = JSON.parse(fs.readFileSync(candidatePath, 'utf-8'));
+        if (typeof cfg?.projectId === 'string' && cfg.projectId.trim()) {
+          return cfg.projectId.trim();
+        }
+      }
+    } catch {
+      // Try next candidate path or environment variable fallback
+    }
+  }
+
+  return (
+    process.env.FIREBASE_PROJECT_ID?.trim() ||
+    process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
+    ''
+  );
 }
+
+const firebaseProjectId = resolveFirebaseProjectId();
 
 const FIREBASE_JWKS = createRemoteJWKSet(
   new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')
@@ -948,7 +970,13 @@ function extractLegacyDocText(buffer: Buffer): string {
 }
 
 app.get('/api/health', rateLimitPublic, (_req: Request, res: Response) => {
-  res.json({ ok: true, service: 'Data Clean AI API' });
+  res.json({
+    ok: true,
+    status: 'healthy',
+    service: 'Data Clean AI API',
+    authConfigured: Boolean(firebaseProjectId),
+    timestamp: new Date().toISOString(),
+  });
 });
 
 // ============================================================================
@@ -3665,7 +3693,17 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start DataClean AI server:', err);
-  process.exit(1);
-});
+export { app };
+export default app;
+
+const isServerlessRuntime = Boolean(
+  process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+const isTestRuntime = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+
+if (!isServerlessRuntime && !isTestRuntime) {
+  startServer().catch((err) => {
+    console.error('Failed to start DataClean AI server:', err);
+    process.exit(1);
+  });
+}

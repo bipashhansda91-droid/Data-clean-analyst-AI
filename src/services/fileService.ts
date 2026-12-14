@@ -12,7 +12,7 @@ import {
   computeClientRetryDelayMs,
   parseRetryAfterHeaderSeconds,
 } from '../utils/apiError';
-import { categorizeHttpError, interceptHttpError } from '../api/client';
+import { categorizeHttpError, interceptHttpError, resolveApiUrl } from '../api/client';
 import { triggerCrossPlatformDownload } from './exportService';
 
 const activeFileUploads = new Set<string>();
@@ -497,7 +497,7 @@ function sendUploadXhr(
 
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/files/parse', true);
+    xhr.open('POST', resolveApiUrl('/api/files/parse'), true);
     xhr.withCredentials = true;
     xhr.timeout = 120000;
     xhr.setRequestHeader('Authorization', `Bearer ${token}`);

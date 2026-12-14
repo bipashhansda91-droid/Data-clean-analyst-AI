@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   calculateAiCostUsd,
@@ -2922,4 +2923,14 @@ export class SaasStore {
   }
 }
 
-export const saasStore = new SaasStore(path.resolve(process.cwd(), 'data', 'saas-store.json'));
+function resolveSaasStoreFilePath(): string {
+  if (process.env.SAAS_STORE_PATH?.trim()) {
+    return path.resolve(process.env.SAAS_STORE_PATH.trim());
+  }
+  if (process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    return path.join(os.tmpdir(), 'dataclean-saas-store.json');
+  }
+  return path.resolve(process.cwd(), 'data', 'saas-store.json');
+}
+
+export const saasStore = new SaasStore(resolveSaasStoreFilePath());

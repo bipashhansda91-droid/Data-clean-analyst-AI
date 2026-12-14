@@ -1,5 +1,5 @@
 import { auth } from '../firebase';
-import { apiClient } from '../api/client';
+import { apiClient, interceptHttpError, resolveApiUrl } from '../api/client';
 import {
   DEFAULT_PUBLIC_PLANS,
   PLAN_ORDER,
@@ -44,7 +44,7 @@ export function getFallbackPublicPlans(): PublicPlanConfig[] {
  */
 export async function fetchPublicPlans(): Promise<PublicPlansResponse> {
   try {
-    const response = await fetch('/api/public/plans', {
+    const response = await fetch(resolveApiUrl('/api/public/plans'), {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
@@ -159,25 +159,44 @@ export async function fetchPayPerFileJobs(): Promise<PayPerFileJobsResponse> {
 export async function uploadPayPerFileJob(file: File): Promise<PayPerFileJobDetailResponse> {
   const user = auth.currentUser;
   if (!user) {
-    throw new Error('Please sign in to upload a file.');
+    throw interceptHttpError(
+      401,
+      { error: 'Please sign in to upload a file.' },
+      { endpoint: '/api/pay-per-file/jobs', attempts: 0 }
+    );
   }
-  const token = await user.getIdToken();
-  const formData = new FormData();
-  formData.append('file', file);
 
-  const response = await fetch('/api/pay-per-file/jobs', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
-    body: formData,
-  });
+  const endpoint = '/api/pay-per-file/jobs';
+  const runUpload = async (forceRefresh: boolean) => {
+    const token = await user.getIdToken(forceRefresh);
+    const formData = new FormData();
+    formData.append('file', file);
+    return fetch(resolveApiUrl(endpoint), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+      },
+      body: formData,
+    });
+  };
+
+  let response = await runUpload(false);
+  if (response.status === 401) {
+    response = await runUpload(true);
+  }
 
   const payload = (await response.json().catch(() => ({}))) as Partial<PayPerFileJobDetailResponse> & {
     error?: string;
+    code?: string;
+    retryable?: boolean;
   };
   if (!response.ok || !payload.job) {
-    throw new Error(payload.error || 'Could not upload file for $5 processing.');
+    throw interceptHttpError(response.status, payload, {
+      endpoint,
+      attempts: 1,
+    });
   }
   return {
     job: payload.job,
@@ -238,24 +257,39 @@ export async function downloadPayPerFileResult(
 ): Promise<void> {
   const user = auth.currentUser;
   if (!user) {
-    throw new Error('Please sign in to download your processed file.');
+    throw interceptHttpError(
+      401,
+      { error: 'Please sign in to download your processed file.' },
+      { endpoint: `/api/pay-per-file/jobs/${encodeURIComponent(jobId)}/download`, attempts: 0 }
+    );
   }
-  const token = await user.getIdToken();
-  const response = await fetch(
-    `/api/pay-per-file/jobs/${encodeURIComponent(jobId)}/download?format=${encodeURIComponent(format)}`,
-    {
+  const endpoint = `/api/pay-per-file/jobs/${encodeURIComponent(jobId)}/download?format=${encodeURIComponent(format)}`;
+  const runDownload = async (forceRefresh: boolean) => {
+    const token = await user.getIdToken(forceRefresh);
+    return fetch(resolveApiUrl(endpoint), {
       method: 'GET',
+      credentials: 'same-origin',
       headers: {
         Authorization: `Bearer ${token}`,
       },
-    }
-  );
+    });
+  };
+
+  let response = await runDownload(false);
+  if (response.status === 401) {
+    response = await runDownload(true);
+  }
 
   if (!response.ok) {
-    const errPayload = (await response.json().catch(() => ({}))) as { error?: string };
-    throw new Error(
-      errPayload.error || 'Download could not be authorized. Please verify payment status.'
-    );
+    const errPayload = (await response.json().catch(() => ({}))) as {
+      error?: string;
+      code?: string;
+      retryable?: boolean;
+    };
+    throw interceptHttpError(response.status, errPayload, {
+      endpoint: `/api/pay-per-file/jobs/${encodeURIComponent(jobId)}/download`,
+      attempts: 1,
+    });
   }
 
   const blob = await response.blob();

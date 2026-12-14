@@ -12,6 +12,7 @@ import {
  * - 400 Bad Request       (VALIDATION)
  * - 401 Unauthorized      (AUTHENTICATION — with automatic token refresh retry)
  * - 403 Forbidden         (AUTHORIZATION)
+ * - 404 Not Found         (NOT_FOUND)
  * - 429 Too Many Requests (RATE_LIMIT — honors Retry-After)
  * - 500 Internal Error    (SERVER_ERROR)
  * - 503 Unavailable       (SERVICE_UNAVAILABLE — automatic retry w/ backoff + jitter + Retry-After)
@@ -22,6 +23,7 @@ export enum ApiErrorCategory {
   VALIDATION = 'VALIDATION',
   AUTHENTICATION = 'AUTHENTICATION',
   AUTHORIZATION = 'AUTHORIZATION',
+  NOT_FOUND = 'NOT_FOUND',
   RATE_LIMIT = 'RATE_LIMIT',
   SERVER_ERROR = 'SERVER_ERROR',
   SERVICE_UNAVAILABLE = 'SERVICE_UNAVAILABLE',
@@ -30,7 +32,29 @@ export enum ApiErrorCategory {
   UNKNOWN = 'UNKNOWN',
 }
 
-export type HandledHttpStatus = 400 | 401 | 403 | 429 | 500 | 503 | 504;
+export type HandledHttpStatus = 400 | 401 | 403 | 404 | 429 | 500 | 503 | 504;
+
+/**
+ * Resolves a relative API path against optional VITE_API_BASE_URL when configured,
+ * otherwise keeps same-origin relative URLs (e.g. "/api/billing/me").
+ */
+export function resolveApiUrl(url: string, explicitBaseUrl?: string): string {
+  const trimmedUrl = url.trim();
+  if (/^https?:\/\//i.test(trimmedUrl)) {
+    return trimmedUrl;
+  }
+
+  const rawBase =
+    explicitBaseUrl !== undefined
+      ? explicitBaseUrl
+      : typeof import.meta !== 'undefined' &&
+          typeof import.meta.env?.VITE_API_BASE_URL === 'string'
+        ? import.meta.env.VITE_API_BASE_URL
+        : '';
+  const sanitizedBase = rawBase.trim().replace(/\/+$/, '');
+  const normalizedPath = trimmedUrl.startsWith('/') ? trimmedUrl : `/${trimmedUrl}`;
+  return sanitizedBase ? `${sanitizedBase}${normalizedPath}` : normalizedPath;
+}
 
 export interface CategorizedErrorMetadata {
   status: number;
@@ -168,6 +192,24 @@ export function categorizeHttpError(
         endpoint,
         attempts,
       });
+
+    case 404: {
+      const endpointLabel = endpoint ? ` (${endpoint})` : '';
+      return new CategorizedApiError({
+        status: 404,
+        category: ApiErrorCategory.NOT_FOUND,
+        code: payload?.code || 'NOT_FOUND',
+        title: 'API Endpoint Not Found (404)',
+        userMessage:
+          serverMessage ||
+          `The requested backend API route${endpointLabel} could not be reached (HTTP 404). The server may be updating or API routing is unavailable—your files and inputs are safely preserved.`,
+        actionHint:
+          'Refresh the page and try again. If this persists on a hosted deployment, verify backend API routing (/api/*).',
+        retryable: false,
+        endpoint,
+        attempts,
+      });
+    }
 
     case 429: {
       const waitHint = retryAfterSeconds
@@ -500,7 +542,8 @@ export class ApiClient {
             }
           }
 
-          return this.fetchImpl(config.url, {
+          const targetUrl = resolveApiUrl(config.url);
+          return this.fetchImpl(targetUrl, {
             method: config.method || 'GET',
             credentials: 'same-origin',
             headers,

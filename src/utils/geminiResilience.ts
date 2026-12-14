@@ -432,6 +432,30 @@ export interface RetryGenerateOptions {
  * - Automatic fallback to a configured supported model only when primary remains unavailable
  * - Structured error classification for 400, 401, 403, 429, 500, 503, 504
  */
+function isUpstreamModelNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const obj = err as {
+    status?: number | string;
+    statusCode?: number | string;
+    code?: number | string;
+    response?: { status?: number | string };
+    error?: { code?: number | string; status?: string; message?: string };
+    message?: string;
+  };
+  const numericCandidates = [
+    obj.status,
+    obj.statusCode,
+    obj.code,
+    obj.response?.status,
+    obj.error?.code,
+  ];
+  for (const candidate of numericCandidates) {
+    if (Number(candidate) === 404) return true;
+  }
+  const combined = `${obj.message || ''} ${obj.error?.status || ''} ${obj.error?.message || ''}`.toLowerCase();
+  return combined.includes('not_found') || (combined.includes('404') && combined.includes('model'));
+}
+
 export async function generateContentWithRetry(
   ai: Pick<GoogleGenAI, 'models'>,
   params: Omit<GenerateContentParameters, 'model'> & { model?: string },
@@ -448,6 +472,7 @@ export async function generateContentWithRetry(
 
   let lastError: unknown = null;
   let totalAttempts = 0;
+  let primaryModelNotFound = false;
 
   // Phase 1: Primary model with up to maxRetries (max 3) retries on retryable errors
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -459,6 +484,10 @@ export async function generateContentWithRetry(
       } as GenerateContentParameters);
     } catch (err) {
       lastError = err;
+      if (isUpstreamModelNotFoundError(err)) {
+        primaryModelNotFound = true;
+        break;
+      }
       const status = extractGeminiHttpStatus(err);
       const isRetryable = status === 503 || status === 504 || status === 429;
 
@@ -481,18 +510,18 @@ export async function generateContentWithRetry(
     }
   }
 
-  // Phase 2: Optional fallback to another configured supported model when primary stays unavailable
+  // Phase 2: Optional fallback to another configured supported model when primary stays unavailable or model not found
   const primaryStatus = extractGeminiHttpStatus(lastError);
   if (
     fallbackModel &&
     fallbackModel !== primaryModel &&
     !DEPRECATED_MODELS.has(fallbackModel.toLowerCase()) &&
-    (primaryStatus === 503 || primaryStatus === 504)
+    (primaryStatus === 503 || primaryStatus === 504 || primaryModelNotFound)
   ) {
     totalAttempts++;
     try {
       console.warn(
-        `[${routeLabel}] Primary model ${primaryModel} remained unavailable (${primaryStatus}). Falling back to configured model ${fallbackModel}.`
+        `[${routeLabel}] Primary model ${primaryModel} remained unavailable (${primaryModelNotFound ? 404 : primaryStatus}). Falling back to configured model ${fallbackModel}.`
       );
       return await ai.models.generateContent({
         ...params,

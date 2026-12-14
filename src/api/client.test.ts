@@ -6,6 +6,7 @@ import {
   categorizeHttpError,
   interceptHttpError,
   onApiError,
+  resolveApiUrl,
 } from './client';
 
 function makeJsonResponse(
@@ -192,5 +193,44 @@ describe('src/api/client.ts — HTTP Error Handling Interceptor', () => {
     } finally {
       unsub();
     }
+  });
+
+  it('categorizes HTTP 404 explicitly with NOT_FOUND category and meaningful endpoint guidance', async () => {
+    const html404Fetch = vi.fn().mockResolvedValue(
+      new Response('<html><body>404: NOT_FOUND</body></html>', {
+        status: 404,
+        headers: { 'Content-Type': 'text/html' },
+      })
+    );
+
+    const client = new ApiClient({
+      fetchImpl: html404Fetch as unknown as typeof fetch,
+      getAuthToken: async () => 'valid-token',
+      sleepImpl: async () => {},
+    });
+
+    await expect(client.get('/api/billing/me')).rejects.toMatchObject({
+      status: 404,
+      category: ApiErrorCategory.NOT_FOUND,
+      code: 'NOT_FOUND',
+      retryable: false,
+      endpoint: '/api/billing/me',
+    });
+
+    const categorized = categorizeHttpError(404, undefined, { endpoint: '/api/ai/clean' });
+    expect(categorized.title).toContain('404');
+    expect(categorized.userMessage).toContain('/api/ai/clean');
+    expect(categorized.userMessage).toContain('preserved');
+  });
+
+  it('resolves relative API URLs against optional VITE_API_BASE_URL without breaking same-origin paths', () => {
+    expect(resolveApiUrl('/api/health', '')).toBe('/api/health');
+    expect(resolveApiUrl('api/health', '')).toBe('/api/health');
+    expect(resolveApiUrl('/api/billing/me', 'https://api.dataclean.example/')).toBe(
+      'https://api.dataclean.example/api/billing/me'
+    );
+    expect(resolveApiUrl('https://other.example/api/health', 'https://api.dataclean.example')).toBe(
+      'https://other.example/api/health'
+    );
   });
 });

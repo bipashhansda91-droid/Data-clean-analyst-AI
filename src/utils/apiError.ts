@@ -122,6 +122,14 @@ export function formatHttpErrorMessage(
         code: 'FORBIDDEN',
         retryable: false,
       };
+    case 404:
+      return {
+        message:
+          cleanedServerMsg ||
+          'The requested API endpoint could not be found (404). Please refresh and try again—your files and inputs are preserved.',
+        code: 'NOT_FOUND',
+        retryable: false,
+      };
     case 429:
       return {
         message:
