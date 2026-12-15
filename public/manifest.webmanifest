@@ -9,10 +9,10 @@
   "orientation": "portrait-primary",
   "icons": [
     {
-      "src": "/favicon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "src": "/assets/logo-icon.png",
+      "sizes": "323x323",
+      "type": "image/png",
+      "purpose": "any"
     }
   ]
 }
