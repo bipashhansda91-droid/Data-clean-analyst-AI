@@ -261,34 +261,118 @@ export class SaasStore {
         }
 
         const normalizedUsers: Record<string, StoredUser> = {};
-        if (parsed.users) {
-          for (const [uid, u] of Object.entries(parsed.users)) {
+        const fallbackNowIso = new Date().toISOString();
+        const fallbackTodayIst = getKolkataDateKey();
+        const fallbackMonthIst = getKolkataMonthKey();
+        if (parsed.users && typeof parsed.users === 'object') {
+          for (const [uid, rawUser] of Object.entries(parsed.users)) {
+            if (!uid || !rawUser || typeof rawUser !== 'object') continue;
+            const u = rawUser as Partial<StoredUser>;
+            const safeNum = (v: unknown, min = 0): number => {
+              const n = Number(v);
+              return Number.isFinite(n) && n >= min ? n : min;
+            };
+            const safePlan = normalizePlanId(u.planId);
+            const safeStatus: SubscriptionStatus =
+              u.subscriptionStatus === 'active' ||
+              u.subscriptionStatus === 'past_due' ||
+              u.subscriptionStatus === 'canceled' ||
+              u.subscriptionStatus === 'expired' ||
+              u.subscriptionStatus === 'incomplete'
+                ? u.subscriptionStatus
+                : 'active';
             normalizedUsers[uid] = {
-              ...u,
+              uid: typeof u.uid === 'string' && u.uid.trim() ? u.uid.trim() : uid,
+              email: typeof u.email === 'string' ? u.email.trim().toLowerCase() : '',
+              displayName:
+                typeof u.displayName === 'string' && u.displayName.trim()
+                  ? u.displayName.trim()
+                  : 'Data Clean User',
+              role: u.role === 'admin' ? 'admin' : 'user',
+              suspended: Boolean(u.suspended),
+              planId: safePlan,
+              subscriptionStatus: safeStatus,
+              cancelAtPeriodEnd: Boolean(u.cancelAtPeriodEnd),
+              billingCycleStart:
+                typeof u.billingCycleStart === 'string' && u.billingCycleStart
+                  ? u.billingCycleStart
+                  : fallbackNowIso,
+              billingCycleEnd:
+                typeof u.billingCycleEnd === 'string' && u.billingCycleEnd
+                  ? u.billingCycleEnd
+                  : new Date(Date.now() + THIRTY_DAYS_MS).toISOString(),
+              monthlyInputTokensUsed: safeNum(u.monthlyInputTokensUsed),
+              monthlyOutputTokensUsed: safeNum(u.monthlyOutputTokensUsed),
+              dailyUsageDateKey:
+                typeof u.dailyUsageDateKey === 'string' && u.dailyUsageDateKey
+                  ? u.dailyUsageDateKey
+                  : fallbackTodayIst,
+              dailyFilesUsed: safeNum(u.dailyFilesUsed),
+              monthlyFilesMonthKey:
+                typeof u.monthlyFilesMonthKey === 'string' && u.monthlyFilesMonthKey
+                  ? u.monthlyFilesMonthKey
+                  : fallbackMonthIst,
+              monthlyFilesUsed: safeNum(u.monthlyFilesUsed),
+              totalFilesProcessed: safeNum(u.totalFilesProcessed),
+              monthlyAiCostUsd: safeNum(u.monthlyAiCostUsd),
+              totalAiCostUsd: safeNum(u.totalAiCostUsd),
               referredByUid: typeof u.referredByUid === 'string' ? u.referredByUid : '',
               referralRewardGranted: Boolean(u.referralRewardGranted),
-              bonusFilesRemaining: Math.max(0, Number(u.bonusFilesRemaining) || 0),
-              bonusFilesUsed: Math.max(0, Number(u.bonusFilesUsed) || 0),
-              referralBonusFilesEarned: Math.max(0, Number(u.referralBonusFilesEarned) || 0),
-              qualifiedReferralsCount: Math.max(0, Number(u.qualifiedReferralsCount) || 0),
+              bonusFilesRemaining: safeNum(u.bonusFilesRemaining),
+              bonusFilesUsed: safeNum(u.bonusFilesUsed),
+              referralBonusFilesEarned: safeNum(u.referralBonusFilesEarned),
+              qualifiedReferralsCount: safeNum(u.qualifiedReferralsCount),
+              stripeCustomerId: typeof u.stripeCustomerId === 'string' ? u.stripeCustomerId : '',
+              stripeSubscriptionId:
+                typeof u.stripeSubscriptionId === 'string' ? u.stripeSubscriptionId : '',
+              createdAt:
+                typeof u.createdAt === 'string' && u.createdAt ? u.createdAt : fallbackNowIso,
+              updatedAt:
+                typeof u.updatedAt === 'string' && u.updatedAt ? u.updatedAt : fallbackNowIso,
             };
           }
         }
+
+        const safePayments = Array.isArray(parsed.payments)
+          ? parsed.payments.filter((p): p is AdminPaymentRecord => Boolean(p && typeof p === 'object' && p.id))
+          : [];
+        const safeUsageRecords = Array.isArray(parsed.usageRecords)
+          ? parsed.usageRecords.filter((r): r is StoredUsageRecord => Boolean(r && typeof r === 'object' && r.id))
+          : [];
+        const safeAlerts = Array.isArray(parsed.alerts)
+          ? parsed.alerts.filter((a): a is AdminBudgetAlert => Boolean(a && typeof a === 'object' && a.id))
+          : [];
+        const safeAuditLogs = Array.isArray(parsed.auditLogs)
+          ? parsed.auditLogs.filter((l): l is AdminAuditRecord => Boolean(l && typeof l === 'object' && l.id))
+          : [];
 
         return {
           ...defaults,
           ...parsed,
           version: 3,
+          aiProcessingGloballyPaused: Boolean(parsed.aiProcessingGloballyPaused),
           plans: mergedPlans,
           users: normalizedUsers,
-          subscriptions: parsed.subscriptions || {},
-          payments: Array.isArray(parsed.payments) ? parsed.payments : [],
-          usageRecords: Array.isArray(parsed.usageRecords) ? parsed.usageRecords : [],
-          alerts: Array.isArray(parsed.alerts) ? parsed.alerts : [],
-          auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
-          processedWebhookEvents: parsed.processedWebhookEvents || {},
-          processedFileRequestKeys: parsed.processedFileRequestKeys || {},
-          payPerFileJobs: parsed.payPerFileJobs || {},
+          subscriptions:
+            parsed.subscriptions && typeof parsed.subscriptions === 'object'
+              ? parsed.subscriptions
+              : {},
+          payments: safePayments,
+          usageRecords: safeUsageRecords,
+          alerts: safeAlerts,
+          auditLogs: safeAuditLogs,
+          processedWebhookEvents:
+            parsed.processedWebhookEvents && typeof parsed.processedWebhookEvents === 'object'
+              ? parsed.processedWebhookEvents
+              : {},
+          processedFileRequestKeys:
+            parsed.processedFileRequestKeys && typeof parsed.processedFileRequestKeys === 'object'
+              ? parsed.processedFileRequestKeys
+              : {},
+          payPerFileJobs:
+            parsed.payPerFileJobs && typeof parsed.payPerFileJobs === 'object'
+              ? parsed.payPerFileJobs
+              : {},
         };
       }
     } catch (err) {
@@ -401,6 +485,39 @@ export class SaasStore {
     }
 
     let dirty = false;
+    const normalizedPlan = normalizePlanId(existing.planId);
+    if (existing.planId !== normalizedPlan) {
+      existing.planId = normalizedPlan;
+      dirty = true;
+    }
+    if (!Number.isFinite(existing.monthlyInputTokensUsed) || existing.monthlyInputTokensUsed < 0) {
+      existing.monthlyInputTokensUsed = 0;
+      dirty = true;
+    }
+    if (!Number.isFinite(existing.monthlyOutputTokensUsed) || existing.monthlyOutputTokensUsed < 0) {
+      existing.monthlyOutputTokensUsed = 0;
+      dirty = true;
+    }
+    if (!Number.isFinite(existing.dailyFilesUsed) || existing.dailyFilesUsed < 0) {
+      existing.dailyFilesUsed = 0;
+      dirty = true;
+    }
+    if (!Number.isFinite(existing.monthlyFilesUsed) || existing.monthlyFilesUsed < 0) {
+      existing.monthlyFilesUsed = 0;
+      dirty = true;
+    }
+    if (!Number.isFinite(existing.totalFilesProcessed) || existing.totalFilesProcessed < 0) {
+      existing.totalFilesProcessed = 0;
+      dirty = true;
+    }
+    if (!Number.isFinite(existing.monthlyAiCostUsd) || existing.monthlyAiCostUsd < 0) {
+      existing.monthlyAiCostUsd = 0;
+      dirty = true;
+    }
+    if (!Number.isFinite(existing.totalAiCostUsd) || existing.totalAiCostUsd < 0) {
+      existing.totalAiCostUsd = 0;
+      dirty = true;
+    }
     if (typeof existing.referredByUid !== 'string') {
       existing.referredByUid = '';
       dirty = true;
@@ -2529,53 +2646,125 @@ export class SaasStore {
     }
   }
 
-  async getAdminDashboardSnapshot(now: Date = new Date()): Promise<AdminDashboardSnapshot> {
+  async getAdminDashboardSnapshot(
+    now: Date = new Date(),
+    actor?: { uid: string; email?: string; displayName?: string; emailVerified?: boolean }
+  ): Promise<AdminDashboardSnapshot> {
     return this.withLock(() => {
-      // Refresh daily/cycle resets for all stored users before computing stats
-      for (const u of Object.values(this.db.users)) {
-        this.ensureUserRecordInternal({ uid: u.uid, email: u.email, displayName: u.displayName }, now);
+      // Ensure all default plan configurations exist defensively
+      const fallbackPlans = cloneDefaultPlans();
+      for (const planId of PLAN_ORDER) {
+        if (!this.db.plans[planId]) {
+          this.db.plans[planId] = fallbackPlans[planId];
+        }
       }
 
-      const users = Object.values(this.db.users);
+      // Ensure authenticated calling admin is registered in live store
+      if (actor?.uid) {
+        this.ensureUserRecordInternal(actor, now);
+      }
+
+      // Refresh daily/cycle resets for all stored users before computing stats
+      for (const u of Object.values(this.db.users)) {
+        if (!u || !u.uid) continue;
+        this.ensureUserRecordInternal(
+          {
+            uid: u.uid,
+            email: u.email,
+            displayName: u.displayName,
+            emailVerified: u.email === BOOTSTRAPPED_ADMIN_EMAIL || u.role === 'admin',
+          },
+          now
+        );
+      }
+
+      const safeNum = (v: unknown): number => {
+        const n = Number(v);
+        return Number.isFinite(n) ? n : 0;
+      };
+
+      const currentMonthKey = getKolkataMonthKey(now);
+      const users = Object.values(this.db.users).filter((u): u is StoredUser => Boolean(u && u.uid));
       const totalRegisteredUsers = users.length;
       const freeUsers = users.filter((u) => u.planId === 'free').length;
       const activeSubscriptions = users.filter(
         (u) => isPaidPlan(u.planId) && u.subscriptionStatus === 'active'
       ).length;
 
+      // Recurring subscription MRR (Small, Medium, Long, Very Long)
+      const recurringMonthlyRevenueUsd = users
+        .filter(
+          (u) =>
+            isPaidPlan(u.planId) &&
+            !isDayPassPlan(u.planId) &&
+            u.subscriptionStatus === 'active'
+        )
+        .reduce((sum, u) => sum + safeNum(this.db.plans[u.planId]?.monthlyPriceUsd), 0);
+
+      // Verified one-time $5 Pay-Per-File / Day Pass payments in the current calendar month
+      const currentMonthDayPassPayments = this.db.payments.filter((p) => {
+        if (p.status !== 'succeeded' || p.planId !== 'day_pass') return false;
+        const createdMs = Date.parse(p.createdAt);
+        if (!Number.isFinite(createdMs)) return true;
+        return getKolkataMonthKey(new Date(createdMs)) === currentMonthKey;
+      });
+      const paidDayPassUidsThisMonth = new Set(currentMonthDayPassPayments.map((p) => p.uid));
+      const oneTimeDayPassPaymentsUsd = currentMonthDayPassPayments.reduce(
+        (sum, p) => sum + safeNum(p.amountUsd),
+        0
+      );
+      // Include active admin-assigned day_pass users without a duplicate payment record
+      const adminAssignedDayPassRevenueUsd = users
+        .filter(
+          (u) =>
+            isDayPassPlan(u.planId) &&
+            u.subscriptionStatus === 'active' &&
+            !paidDayPassUidsThisMonth.has(u.uid)
+        )
+        .reduce((sum, u) => sum + safeNum(this.db.plans[u.planId]?.monthlyPriceUsd), 0);
+
+      const totalDayPassRevenueUsd = oneTimeDayPassPaymentsUsd + adminAssignedDayPassRevenueUsd;
       const monthlyRevenueUsd = Number(
-        users
-          .filter((u) => isPaidPlan(u.planId) && u.subscriptionStatus === 'active')
-          .reduce((sum, u) => sum + (this.db.plans[u.planId]?.monthlyPriceUsd || 0), 0)
-          .toFixed(2)
+        (recurringMonthlyRevenueUsd + totalDayPassRevenueUsd).toFixed(2)
       );
 
       const successfulPayments = this.db.payments.filter((p) => p.status === 'succeeded').length;
       const failedPayments = this.db.payments.filter((p) => p.status === 'failed').length;
 
-      const totalFilesProcessed = users.reduce((sum, u) => sum + u.totalFilesProcessed, 0);
-      const totalInputTokens = users.reduce((sum, u) => sum + u.monthlyInputTokensUsed, 0);
-      const totalOutputTokens = users.reduce((sum, u) => sum + u.monthlyOutputTokensUsed, 0);
-      const actualAiApiExpensesUsd = Number(
-        users.reduce((sum, u) => sum + u.monthlyAiCostUsd, 0).toFixed(4)
+      const totalFilesProcessed = users.reduce((sum, u) => sum + safeNum(u.totalFilesProcessed), 0);
+      const totalInputTokens = users.reduce((sum, u) => sum + safeNum(u.monthlyInputTokensUsed), 0);
+      const totalOutputTokens = users.reduce(
+        (sum, u) => sum + safeNum(u.monthlyOutputTokensUsed),
+        0
       );
-      const estimatedProfitUsd = Number((monthlyRevenueUsd - actualAiApiExpensesUsd).toFixed(2));
+      const actualAiApiExpensesUsd = Number(
+        users.reduce((sum, u) => sum + safeNum(u.monthlyAiCostUsd), 0).toFixed(4)
+      );
+      const estimatedProfitUsd = Number((monthlyRevenueUsd - actualAiApiExpensesUsd).toFixed(4));
 
       const planCostBreakdown: AdminPlanCostSummary[] = PLAN_ORDER.map((planId) => {
-        const plan = this.db.plans[planId];
+        const plan = this.db.plans[planId] || fallbackPlans[planId];
         const planUsers = users.filter((u) => u.planId === planId);
         const activeCount = planUsers.filter((u) => u.subscriptionStatus === 'active').length;
-        const planRev = Number((isPaidPlan(planId) ? activeCount * plan.monthlyPriceUsd : 0).toFixed(2));
-        const actualCost = Number(
-          planUsers.reduce((s, u) => s + u.monthlyAiCostUsd, 0).toFixed(4)
+        const planRev = Number(
+          (
+            isDayPassPlan(planId)
+              ? totalDayPassRevenueUsd
+              : isPaidPlan(planId)
+                ? activeCount * safeNum(plan.monthlyPriceUsd)
+                : 0
+          ).toFixed(2)
         );
-        const filesCount = planUsers.reduce((s, u) => s + u.totalFilesProcessed, 0);
-        const inTokens = planUsers.reduce((s, u) => s + u.monthlyInputTokensUsed, 0);
-        const outTokens = planUsers.reduce((s, u) => s + u.monthlyOutputTokensUsed, 0);
+        const actualCost = Number(
+          planUsers.reduce((s, u) => s + safeNum(u.monthlyAiCostUsd), 0).toFixed(4)
+        );
+        const filesCount = planUsers.reduce((s, u) => s + safeNum(u.totalFilesProcessed), 0);
+        const inTokens = planUsers.reduce((s, u) => s + safeNum(u.monthlyInputTokensUsed), 0);
+        const outTokens = planUsers.reduce((s, u) => s + safeNum(u.monthlyOutputTokensUsed), 0);
 
         const totalPlanBudgetUsd =
           plan.aiCostBudgetUsd !== null
-            ? Number((plan.aiCostBudgetUsd * Math.max(1, activeCount)).toFixed(2))
+            ? Number((safeNum(plan.aiCostBudgetUsd) * Math.max(1, activeCount)).toFixed(2))
             : null;
         const remainingBudgetUsd =
           totalPlanBudgetUsd !== null
@@ -2589,7 +2778,7 @@ export class SaasStore {
         return {
           planId,
           planName: plan.name,
-          subscriptionPriceUsd: plan.monthlyPriceUsd,
+          subscriptionPriceUsd: safeNum(plan.monthlyPriceUsd),
           activeSubscribers: activeCount,
           monthlyRevenueUsd: planRev,
           aiCostBudgetPerUserUsd: plan.aiCostBudgetUsd,
@@ -2603,7 +2792,7 @@ export class SaasStore {
           costPerUserUsd:
             planUsers.length > 0 ? Number((actualCost / planUsers.length).toFixed(4)) : 0,
           costPerFileUsd: filesCount > 0 ? Number((actualCost / filesCount).toFixed(4)) : 0,
-          aiProcessingPaused: plan.aiProcessingPaused,
+          aiProcessingPaused: Boolean(plan.aiProcessingPaused),
         };
       });
 
@@ -2627,25 +2816,25 @@ export class SaasStore {
           email: u.email,
           displayName: u.displayName,
           role: u.role,
-          suspended: u.suspended,
+          suspended: Boolean(u.suspended),
           planId: u.planId,
           subscriptionStatus: u.subscriptionStatus,
           renewalDate: u.billingCycleEnd,
-          dailyFilesUsed: u.dailyFilesUsed,
-          monthlyFilesUsed: u.monthlyFilesUsed,
-          monthlyInputTokensUsed: u.monthlyInputTokensUsed,
-          monthlyOutputTokensUsed: u.monthlyOutputTokensUsed,
-          totalFilesProcessed: u.totalFilesProcessed,
-          monthlyAiCostUsd: u.monthlyAiCostUsd,
-          totalAiCostUsd: u.totalAiCostUsd,
+          dailyFilesUsed: safeNum(u.dailyFilesUsed),
+          monthlyFilesUsed: safeNum(u.monthlyFilesUsed),
+          monthlyInputTokensUsed: safeNum(u.monthlyInputTokensUsed),
+          monthlyOutputTokensUsed: safeNum(u.monthlyOutputTokensUsed),
+          totalFilesProcessed: safeNum(u.totalFilesProcessed),
+          monthlyAiCostUsd: safeNum(u.monthlyAiCostUsd),
+          totalAiCostUsd: safeNum(u.totalAiCostUsd),
           createdAt: u.createdAt,
           updatedAt: u.updatedAt,
         }))
-        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+        .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
 
       return {
         generatedAt: now.toISOString(),
-        aiProcessingGloballyPaused: this.db.aiProcessingGloballyPaused,
+        aiProcessingGloballyPaused: Boolean(this.db.aiProcessingGloballyPaused),
         paymentProviderConfigured: this.isPaymentProviderConfigured(),
         kpis: {
           totalRegisteredUsers,
@@ -2671,12 +2860,12 @@ export class SaasStore {
               ? Number((actualAiApiExpensesUsd / totalFilesProcessed).toFixed(4))
               : 0,
         },
-        plans: PLAN_ORDER.map((id) => ({ ...this.db.plans[id] })),
+        plans: PLAN_ORDER.map((id) => ({ ...(this.db.plans[id] || fallbackPlans[id]) })),
         planCostBreakdown,
         alerts: this.db.alerts.slice(0, 50),
         users: adminUsers,
         subscriptions: Object.values(this.db.subscriptions).sort(
-          (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+          (a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)
         ),
         payments: this.db.payments.slice(0, 100),
         recentUsage: this.db.usageRecords.slice(0, 100),
@@ -2706,26 +2895,86 @@ export class SaasStore {
       }
 
       const changes: string[] = [];
-      if (typeof patch.monthlyPriceUsd === 'number' && Number.isFinite(patch.monthlyPriceUsd) && patch.monthlyPriceUsd >= 0 && patch.monthlyPriceUsd <= 100_000) {
+      if (patch.monthlyPriceUsd !== undefined) {
+        if (
+          typeof patch.monthlyPriceUsd !== 'number' ||
+          !Number.isFinite(patch.monthlyPriceUsd) ||
+          patch.monthlyPriceUsd < 0 ||
+          patch.monthlyPriceUsd > 100_000
+        ) {
+          throw new SaasEnforcementError(
+            'Plan price must be a valid non-negative number up to $100,000.',
+            400,
+            'INVALID_PLAN_CONFIG'
+          );
+        }
         plan.monthlyPriceUsd = Math.round(patch.monthlyPriceUsd * 100) / 100;
         changes.push(`price=$${plan.monthlyPriceUsd}`);
       }
-      if (typeof patch.monthlyInputTokens === 'number' && Number.isInteger(patch.monthlyInputTokens) && patch.monthlyInputTokens >= 1000 && patch.monthlyInputTokens <= 100_000_000) {
+      if (patch.monthlyInputTokens !== undefined) {
+        if (
+          typeof patch.monthlyInputTokens !== 'number' ||
+          !Number.isInteger(patch.monthlyInputTokens) ||
+          patch.monthlyInputTokens < 1000 ||
+          patch.monthlyInputTokens > 100_000_000
+        ) {
+          throw new SaasEnforcementError(
+            'Monthly input token limit must be a whole number between 1,000 and 100,000,000.',
+            400,
+            'INVALID_PLAN_CONFIG'
+          );
+        }
         plan.monthlyInputTokens = patch.monthlyInputTokens;
         changes.push(`inputTokens=${plan.monthlyInputTokens}`);
       }
-      if (typeof patch.monthlyOutputTokens === 'number' && Number.isInteger(patch.monthlyOutputTokens) && patch.monthlyOutputTokens >= 500 && patch.monthlyOutputTokens <= 50_000_000) {
+      if (patch.monthlyOutputTokens !== undefined) {
+        if (
+          typeof patch.monthlyOutputTokens !== 'number' ||
+          !Number.isInteger(patch.monthlyOutputTokens) ||
+          patch.monthlyOutputTokens < 500 ||
+          patch.monthlyOutputTokens > 50_000_000
+        ) {
+          throw new SaasEnforcementError(
+            'Monthly output token limit must be a whole number between 500 and 50,000,000.',
+            400,
+            'INVALID_PLAN_CONFIG'
+          );
+        }
         plan.monthlyOutputTokens = patch.monthlyOutputTokens;
         changes.push(`outputTokens=${plan.monthlyOutputTokens}`);
       }
       if (patch.dailyFileLimit !== undefined && isPaidPlan(planId)) {
-        if (typeof patch.dailyFileLimit === 'number' && Number.isInteger(patch.dailyFileLimit) && patch.dailyFileLimit >= 1 && patch.dailyFileLimit <= 1000) {
+        if (patch.dailyFileLimit !== null) {
+          if (
+            typeof patch.dailyFileLimit !== 'number' ||
+            !Number.isInteger(patch.dailyFileLimit) ||
+            patch.dailyFileLimit < 1 ||
+            patch.dailyFileLimit > 1000
+          ) {
+            throw new SaasEnforcementError(
+              'Daily file limit must be a whole number between 1 and 1,000.',
+              400,
+              'INVALID_PLAN_CONFIG'
+            );
+          }
           plan.dailyFileLimit = patch.dailyFileLimit;
           changes.push(`dailyFiles=${plan.dailyFileLimit}`);
         }
       }
       if (patch.monthlyFileLimit !== undefined && !isPaidPlan(planId)) {
-        if (typeof patch.monthlyFileLimit === 'number' && Number.isInteger(patch.monthlyFileLimit) && patch.monthlyFileLimit >= 1 && patch.monthlyFileLimit <= 1000) {
+        if (patch.monthlyFileLimit !== null) {
+          if (
+            typeof patch.monthlyFileLimit !== 'number' ||
+            !Number.isInteger(patch.monthlyFileLimit) ||
+            patch.monthlyFileLimit < 1 ||
+            patch.monthlyFileLimit > 1000
+          ) {
+            throw new SaasEnforcementError(
+              'Free plan file limit must be a whole number between 1 and 1,000.',
+              400,
+              'INVALID_PLAN_CONFIG'
+            );
+          }
           plan.monthlyFileLimit = patch.monthlyFileLimit;
           changes.push(`monthlyFiles=${plan.monthlyFileLimit}`);
         }
@@ -2734,9 +2983,20 @@ export class SaasStore {
         if (patch.aiCostBudgetUsd === null) {
           plan.aiCostBudgetUsd = null;
           changes.push('aiCostBudget=not_configured');
-        } else if (typeof patch.aiCostBudgetUsd === 'number' && Number.isFinite(patch.aiCostBudgetUsd) && patch.aiCostBudgetUsd >= 0 && patch.aiCostBudgetUsd <= 100_000) {
+        } else if (
+          typeof patch.aiCostBudgetUsd === 'number' &&
+          Number.isFinite(patch.aiCostBudgetUsd) &&
+          patch.aiCostBudgetUsd >= 0 &&
+          patch.aiCostBudgetUsd <= 100_000
+        ) {
           plan.aiCostBudgetUsd = Number(patch.aiCostBudgetUsd.toFixed(2));
           changes.push(`aiCostBudget=$${plan.aiCostBudgetUsd}`);
+        } else {
+          throw new SaasEnforcementError(
+            'AI Cost Budget must be empty or a valid non-negative dollar amount up to $100,000.',
+            400,
+            'INVALID_PLAN_CONFIG'
+          );
         }
       }
       if (typeof patch.aiProcessingPaused === 'boolean') {
@@ -2770,12 +3030,16 @@ export class SaasStore {
         );
       } else {
         const planId = normalizePlanId(params.planId);
-        this.db.plans[planId].aiProcessingPaused = Boolean(params.paused);
+        const targetPlan = this.db.plans[planId];
+        if (!targetPlan) {
+          throw new SaasEnforcementError('Invalid plan ID for AI control.', 400, 'INVALID_PLAN');
+        }
+        targetPlan.aiProcessingPaused = Boolean(params.paused);
         this.recordAdminAuditInternal(
           actor,
           params.paused ? 'admin_pause_ai_plan' : 'admin_resume_ai_plan',
           planId,
-          `${params.paused ? 'Paused' : 'Resumed'} AI processing for ${this.db.plans[planId].name} plan`
+          `${params.paused ? 'Paused' : 'Resumed'} AI processing for ${targetPlan.name} plan`
         );
       }
       this.persistToDisk();
@@ -2783,17 +3047,46 @@ export class SaasStore {
     });
   }
 
+  private resolveOrHydrateTargetUserInternal(
+    targetUid: string,
+    targetProfile?: { email?: string; displayName?: string; role?: 'user' | 'admin' },
+    now: Date = new Date()
+  ): StoredUser {
+    const cleanUid = String(targetUid || '').trim();
+    if (!cleanUid || cleanUid.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(cleanUid)) {
+      throw new SaasEnforcementError('Invalid target user ID.', 400, 'INVALID_USER_ID');
+    }
+    const existing = this.db.users[cleanUid];
+    if (existing) {
+      if (targetProfile?.email && !existing.email) {
+        existing.email = targetProfile.email.trim().toLowerCase();
+      }
+      if (targetProfile?.displayName && existing.displayName === 'Data Clean User') {
+        existing.displayName = targetProfile.displayName.trim();
+      }
+      return existing;
+    }
+    // Hydrate Firestore user seamlessly when managed from verified Admin Console
+    return this.ensureUserRecordInternal(
+      {
+        uid: cleanUid,
+        email: targetProfile?.email,
+        displayName: targetProfile?.displayName,
+        emailVerified: targetProfile?.role === 'admin',
+      },
+      now
+    );
+  }
+
   async adminSetUserSuspension(
     actor: { uid: string; email?: string },
     targetUid: string,
     suspended: boolean,
-    reason?: string
+    reason?: string,
+    targetProfile?: { email?: string; displayName?: string }
   ): Promise<AdminUserRecord> {
     return this.withLock(() => {
-      const target = this.db.users[targetUid];
-      if (!target) {
-        throw new SaasEnforcementError('Target user not found.', 404, 'USER_NOT_FOUND');
-      }
+      const target = this.resolveOrHydrateTargetUserInternal(targetUid, targetProfile);
       if (target.email === BOOTSTRAPPED_ADMIN_EMAIL && suspended) {
         throw new SaasEnforcementError(
           'Primary platform administrator cannot be suspended.',
@@ -2807,8 +3100,56 @@ export class SaasStore {
       this.recordAdminAuditInternal(
         actor,
         suspended ? 'admin_suspend_user' : 'admin_restore_user',
-        targetUid,
-        `${suspended ? 'Suspended' : 'Restored'} user ${target.email}${reason ? ` (${reason})` : ''}`
+        target.uid,
+        `${suspended ? 'Suspended' : 'Restored'} user ${target.email || target.uid}${reason ? ` (${reason})` : ''}`
+      );
+      this.persistToDisk();
+
+      return {
+        uid: target.uid,
+        email: target.email,
+        displayName: target.displayName,
+        role: target.role,
+        suspended: target.suspended,
+        planId: target.planId,
+        subscriptionStatus: target.subscriptionStatus,
+        renewalDate: target.billingCycleEnd,
+        dailyFilesUsed: target.dailyFilesUsed,
+        monthlyFilesUsed: target.monthlyFilesUsed,
+        monthlyInputTokensUsed: target.monthlyInputTokensUsed,
+        monthlyOutputTokensUsed: target.monthlyOutputTokensUsed,
+        totalFilesProcessed: target.totalFilesProcessed,
+        monthlyAiCostUsd: target.monthlyAiCostUsd,
+        totalAiCostUsd: target.totalAiCostUsd,
+        createdAt: target.createdAt,
+        updatedAt: target.updatedAt,
+      };
+    });
+  }
+
+  async adminSetUserRole(
+    actor: { uid: string; email?: string },
+    targetUid: string,
+    role: 'user' | 'admin',
+    targetProfile?: { email?: string; displayName?: string }
+  ): Promise<AdminUserRecord> {
+    return this.withLock(() => {
+      const target = this.resolveOrHydrateTargetUserInternal(targetUid, targetProfile);
+      if (target.email === BOOTSTRAPPED_ADMIN_EMAIL && role !== 'admin') {
+        throw new SaasEnforcementError(
+          'Primary platform administrator role cannot be revoked.',
+          400,
+          'CANNOT_DEMOTE_PRIMARY_ADMIN'
+        );
+      }
+      target.role = role === 'admin' ? 'admin' : 'user';
+      target.updatedAt = new Date().toISOString();
+
+      this.recordAdminAuditInternal(
+        actor,
+        'admin_set_user_role',
+        target.uid,
+        `Updated backend RBAC role for ${target.email || target.uid} to ${target.role}`
       );
       this.persistToDisk();
 
@@ -2842,16 +3183,19 @@ export class SaasStore {
       status?: SubscriptionStatus;
       resetUsage?: boolean;
       resetAiBudget?: boolean;
+      email?: string;
+      displayName?: string;
     },
     now: Date = new Date()
   ): Promise<AdminSubscriptionRecord> {
     return this.withLock(() => {
-      const target = this.db.users[targetUid];
-      if (!target) {
-        throw new SaasEnforcementError('Target user not found.', 404, 'USER_NOT_FOUND');
-      }
+      const target = this.resolveOrHydrateTargetUserInternal(
+        targetUid,
+        { email: params.email, displayName: params.displayName },
+        now
+      );
       const planId = normalizePlanId(params.planId);
-      const plan = this.db.plans[planId];
+      const plan = this.db.plans[planId] || cloneDefaultPlans()[planId];
       const status: SubscriptionStatus = params.status || 'active';
       const nowIso = now.toISOString();
       const periodEnd = new Date(
@@ -2875,8 +3219,8 @@ export class SaasStore {
       target.updatedAt = nowIso;
 
       const sub: AdminSubscriptionRecord = {
-        id: this.db.subscriptions[targetUid]?.id || makeId('sub'),
-        uid: targetUid,
+        id: this.db.subscriptions[target.uid]?.id || makeId('sub'),
+        uid: target.uid,
         email: target.email,
         planId,
         status,
@@ -2887,16 +3231,16 @@ export class SaasStore {
         currentPeriodStart: nowIso,
         currentPeriodEnd: periodEnd,
         cancelAtPeriodEnd: target.cancelAtPeriodEnd,
-        createdAt: this.db.subscriptions[targetUid]?.createdAt || nowIso,
+        createdAt: this.db.subscriptions[target.uid]?.createdAt || nowIso,
         updatedAt: nowIso,
       };
-      this.db.subscriptions[targetUid] = sub;
+      this.db.subscriptions[target.uid] = sub;
 
       this.recordAdminAuditInternal(
         actor,
         'admin_manage_subscription',
-        targetUid,
-        `Assigned ${plan.name} (${status}) to ${target.email}${params.resetUsage ? ', usage reset' : ''}${params.resetAiBudget ? ', AI budget reset' : ''}`
+        target.uid,
+        `Assigned ${plan.name} (${status}) to ${target.email || target.uid}${params.resetUsage ? ', usage reset' : ''}${params.resetAiBudget ? ', AI budget reset' : ''}`
       );
       this.persistToDisk();
       return sub;
@@ -2906,19 +3250,25 @@ export class SaasStore {
   async adminAcknowledgeAlert(
     actor: { uid: string; email?: string },
     alertId: string
-  ): Promise<void> {
-    await this.withLock(() => {
-      const alert = this.db.alerts.find((a) => a.id === alertId);
+  ): Promise<{ acknowledged: boolean; alertId: string }> {
+    return this.withLock(() => {
+      const cleanId = String(alertId || '').trim();
+      if (!cleanId) {
+        throw new SaasEnforcementError('Alert ID is required.', 400, 'INVALID_ALERT_ID');
+      }
+      const alert = this.db.alerts.find((a) => a.id === cleanId);
       if (alert) {
         alert.acknowledged = true;
         this.recordAdminAuditInternal(
           actor,
           'admin_acknowledge_alert',
-          alertId,
+          cleanId,
           `Acknowledged budget alert: ${alert.message}`
         );
         this.persistToDisk();
+        return { acknowledged: true, alertId: cleanId };
       }
+      return { acknowledged: false, alertId: cleanId };
     });
   }
 }

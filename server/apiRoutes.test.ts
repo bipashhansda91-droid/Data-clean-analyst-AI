@@ -91,11 +91,13 @@ describe('Backend API routing & Vercel serverless compatibility (HTTP 404 regres
       { method: 'POST', path: '/api/ai/transform' },
       { method: 'POST', path: '/api/ai/analyze-custom-instructions' },
       { method: 'POST', path: '/api/support/chat' },
+      { method: 'GET', path: '/api/admin/health' },
       { method: 'GET', path: '/api/admin/overview' },
       { method: 'PATCH', path: '/api/admin/plans/free' },
       { method: 'POST', path: '/api/admin/ai-control' },
       { method: 'POST', path: '/api/admin/users/test-uid/suspend' },
       { method: 'POST', path: '/api/admin/users/test-uid/restore' },
+      { method: 'POST', path: '/api/admin/users/test-uid/role' },
       { method: 'POST', path: '/api/admin/subscriptions/test-uid' },
       { method: 'POST', path: '/api/admin/alerts/test-alert/ack' },
     ];
@@ -108,6 +110,9 @@ describe('Backend API routing & Vercel serverless compatibility (HTTP 404 regres
       });
       expect(res.status, `${ep.method} ${ep.path} must return 401 (never 404)`).toBe(401);
       expect(res.headers.get('content-type')).toContain('application/json');
+      if (ep.path.startsWith('/api/admin/')) {
+        expect(res.headers.get('cache-control') || '').toContain('no-store');
+      }
       const body = (await res.json()) as { error?: string };
       expect(typeof body.error).toBe('string');
       expect(body.error!.length).toBeGreaterThan(0);

@@ -928,5 +928,156 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
       code: 'PAYMENT_REQUIRED',
     });
   });
+
+  it('Admin Console: hydrates Firestore users (no HTTP 404), syncs RBAC roles, computes Revenue/Expenses/Profit accurately, and rejects invalid plan configs with 400', async () => {
+    const store = new SaasStore(null);
+    const admin = {
+      uid: 'admin_root',
+      email: 'bipashhansda91@gmail.com',
+      displayName: 'Bipash Admin',
+      emailVerified: true,
+    };
+    const now = new Date('2026-12-14T10:00:00Z');
+
+    // 1. Managing a Firestore user NOT yet cached in saasStore must hydrate instead of throwing HTTP 404
+    const updatedSub = await store.adminManageUserSubscription(
+      admin,
+      'firestore_only_uid_1',
+      {
+        planId: 'small',
+        status: 'active',
+        email: 'firestore-user@example.com',
+        displayName: 'Firestore User',
+      },
+      now
+    );
+    expect(updatedSub.uid).toBe('firestore_only_uid_1');
+    expect(updatedSub.planId).toBe('small');
+    expect(updatedSub.email).toBe('firestore-user@example.com');
+
+    // 2. Suspending & restoring another uncached Firestore user hydrates cleanly (no 404)
+    const suspended = await store.adminSetUserSuspension(
+      admin,
+      'firestore_only_uid_2',
+      true,
+      'Abuse check',
+      { email: 'second@example.com', displayName: 'Second User' }
+    );
+    expect(suspended.suspended).toBe(true);
+    const restored = await store.adminSetUserSuspension(
+      admin,
+      'firestore_only_uid_2',
+      false,
+      'Cleared',
+      { email: 'second@example.com', displayName: 'Second User' }
+    );
+    expect(restored.suspended).toBe(false);
+
+    // 3. Promoting & revoking secondary admin syncs RBAC immediately
+    const secondary = {
+      uid: 'secondary_admin_uid',
+      email: 'ops-admin@example.com',
+      displayName: 'Ops Admin',
+      emailVerified: true,
+    };
+    expect(store.isAdminUser(secondary)).toBe(false);
+    await store.adminSetUserRole(admin, secondary.uid, 'admin', {
+      email: secondary.email,
+      displayName: secondary.displayName,
+    });
+    expect(store.isAdminUser(secondary)).toBe(true);
+    await store.adminSetUserRole(admin, secondary.uid, 'user', {
+      email: secondary.email,
+      displayName: secondary.displayName,
+    });
+    expect(store.isAdminUser(secondary)).toBe(false);
+
+    // 4. Verified $5 Pay Per File payment is included in Monthly Revenue & Estimated Profit
+    const buyer = { uid: 'u_ppf_rev', email: 'ppf-buyer@example.com', emailVerified: true };
+    const ppfJob = await store.createPayPerFileJob(
+      buyer,
+      {
+        fileName: 'sales.csv',
+        fileType: 'csv',
+        fileSize: 512,
+        columns: ['Item', 'Amount'],
+        rows: [{ Item: 'A', Amount: '10' }],
+        rawCsvText: 'Item,Amount\nA,10',
+        qualityScoreBefore: 70,
+      },
+      now
+    );
+    await store.processVerifiedStripeEvent(
+      {
+        id: 'evt_admin_rev_ppf_1',
+        type: 'checkout.session.completed',
+        data: {
+          object: {
+            id: 'cs_admin_rev_ppf_1',
+            payment_status: 'paid',
+            amount_total: 500,
+            currency: 'usd',
+            metadata: {
+              uid: buyer.uid,
+              paymentType: 'pay_per_file',
+              jobId: ppfJob.id,
+              planId: 'day_pass',
+            },
+          },
+        },
+      },
+      now
+    );
+
+    // Record real AI API expense so profit = revenue - actual expense
+    const res = await store.reserveAiExecution(
+      { uid: 'firestore_only_uid_1', email: 'firestore-user@example.com' },
+      { model: 'gemini-4-hydrogen' },
+      now
+    );
+    await store.settleAiExecution(
+      { uid: 'firestore_only_uid_1', email: 'firestore-user@example.com' },
+      {
+        reservationId: res.reservationId,
+        action: 'ai_clean',
+        fileName: 'data.csv',
+        model: 'gemini-4-hydrogen',
+        inputTokens: 2000,
+        outputTokens: 1000,
+      },
+      now
+    );
+
+    const snapshot = await store.getAdminDashboardSnapshot(now, admin);
+    // Small ($99) + 1 verified $5 Pay Per File payment = $104
+    expect(snapshot.kpis.monthlyRevenueUsd).toBe(104);
+    expect(snapshot.kpis.actualAiApiExpensesUsd).toBeGreaterThan(0);
+    expect(snapshot.kpis.estimatedProfitUsd).toBeCloseTo(
+      snapshot.kpis.monthlyRevenueUsd - snapshot.kpis.actualAiApiExpensesUsd,
+      4
+    );
+    expect(snapshot.kpis.successfulPayments).toBe(1);
+    expect(snapshot.plans).toHaveLength(6);
+
+    // 5. Invalid plan configuration values throw HTTP 400 (never 500 or NaN corruption)
+    await expect(
+      store.adminUpdatePlanConfig(admin, 'small', { monthlyPriceUsd: Number.NaN })
+    ).rejects.toMatchObject({
+      status: 400,
+      code: 'INVALID_PLAN_CONFIG',
+    });
+    await expect(
+      store.adminUpdatePlanConfig(admin, 'small', { monthlyInputTokens: 100 })
+    ).rejects.toMatchObject({
+      status: 400,
+      code: 'INVALID_PLAN_CONFIG',
+    });
+    await expect(
+      store.adminUpdatePlanConfig(admin, 'small', { aiCostBudgetUsd: -5 })
+    ).rejects.toMatchObject({
+      status: 400,
+      code: 'INVALID_PLAN_CONFIG',
+    });
+  });
 });
 

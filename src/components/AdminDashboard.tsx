@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { collection, onSnapshot, orderBy, query, limit } from 'firebase/firestore';
+import { collection, getDocs, onSnapshot, orderBy, query, limit } from 'firebase/firestore';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -38,6 +38,7 @@ import {
   adminSetAiControl,
   adminSuspendUser,
   adminRestoreUser,
+  adminSyncUserRole,
   adminUpdatePlanConfig,
   adminUpdateUserSubscription,
   fetchAdminOverview,
@@ -123,6 +124,8 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
   // Private Backend SaaS Admin Overview (Revenue, AI Cost Budget Protection, Subscriptions, Payments, Audit)
   const [saasOverview, setSaasOverview] = useState<AdminDashboardSnapshot | null>(null);
   const [loadingSaas, setLoadingSaas] = useState(true);
+  const [saasError, setSaasError] = useState<string | null>(null);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
   const [planDrafts, setPlanDrafts] = useState<
     Record<
       SaasPlanId,
@@ -165,24 +168,81 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
     setPlanDrafts(next);
   }, []);
 
-  const refreshSaasOverview = useCallback(async () => {
-    setLoadingSaas(true);
-    try {
-      const data = await fetchAdminOverview();
-      setSaasOverview(data);
-      hydratePlanDrafts(data.plans);
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Unable to load private admin SaaS overview.',
-      });
-    } finally {
-      setLoadingSaas(false);
-    }
-  }, [hydratePlanDrafts]);
+  const refreshSaasOverview = useCallback(
+    async (isManualRefresh = false) => {
+      setLoadingSaas(true);
+      setSaasError(null);
+      if (isManualRefresh) {
+        setFeedback(null);
+      }
+
+      try {
+        const overviewPromise = fetchAdminOverview();
+        const firestoreRefreshPromise =
+          isManualRefresh && canListAll
+            ? Promise.allSettled([
+                getDocs(query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(100))),
+                getDocs(query(collection(db, 'projects'), orderBy('createdAt', 'desc'), limit(100))),
+                getDocs(query(collection(db, 'referrals'), orderBy('createdAt', 'desc'), limit(100))),
+                getDocs(query(collection(db, 'supportTickets'), orderBy('createdAt', 'desc'), limit(100))),
+                getDocs(query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(100))),
+              ])
+            : null;
+
+        const data = await overviewPromise;
+        setSaasOverview(data);
+        hydratePlanDrafts(data.plans);
+
+        if (firestoreRefreshPromise) {
+          const [usersRes, projectsRes, referralsRes, ticketsRes, logsRes] =
+            await firestoreRefreshPromise;
+          if (usersRes.status === 'fulfilled') {
+            setUsers(usersRes.value.docs.map((d) => d.data() as UserProfile));
+          }
+          if (projectsRes.status === 'fulfilled') {
+            setProjects(projectsRes.value.docs.map((d) => d.data() as DataProject));
+          }
+          if (referralsRes.status === 'fulfilled') {
+            setReferrals(referralsRes.value.docs.map((d) => d.data() as ReferralRecord));
+          }
+          if (ticketsRes.status === 'fulfilled') {
+            setTickets(ticketsRes.value.docs.map((d) => d.data() as SupportTicket));
+          }
+          if (logsRes.status === 'fulfilled') {
+            setAuditLogs(logsRes.value.docs.map((d) => d.data() as AuditLog));
+          }
+        }
+
+        const syncedTime = new Date().toLocaleTimeString('en-US', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+        setLastRefreshedAt(syncedTime);
+
+        if (isManualRefresh) {
+          setFeedback({
+            type: 'success',
+            text: `Live metrics refreshed at ${syncedTime}.`,
+          });
+        }
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Unable to load private admin SaaS overview.';
+        setSaasError(message);
+        setFeedback({
+          type: 'error',
+          text: message,
+        });
+      } finally {
+        setLoadingSaas(false);
+      }
+    },
+    [canListAll, hydratePlanDrafts]
+  );
 
   useEffect(() => {
-    void refreshSaasOverview();
+    void refreshSaasOverview(false);
   }, [refreshSaasOverview]);
 
   useEffect(() => {
@@ -333,14 +393,16 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
     setBusyId(target.uid);
     setFeedback(null);
     try {
-      // Sync BOTH Firestore user profile AND authoritative server-side SaaS subscription store
+      // Sync BOTH authoritative server-side SaaS subscription store AND Firestore user profile
       await adminUpdateUserSubscription(target.uid, {
         planId: newPlan,
         status: 'active',
         reason: `Admin assigned ${newPlan} plan from Admin Console`,
+        email: target.email,
+        displayName: target.displayName,
       });
       await adminUpdateUserPlan(currentUser.uid, target, newPlan as PlanTier);
-      await refreshSaasOverview();
+      await refreshSaasOverview(false);
       setFeedback({
         type: 'success',
         text: `Updated ${target.email} subscription plan to ${newPlan.replace('_', ' ').toUpperCase()}.`,
@@ -356,20 +418,25 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
     }
   };
 
-  const handleToggleSuspend = async (uid: string, email: string, currentlySuspended: boolean) => {
+  const handleToggleSuspend = async (
+    uid: string,
+    email: string,
+    currentlySuspended: boolean,
+    displayName?: string
+  ) => {
     if (uid === currentUser.uid || actionLockRef.current) return;
     actionLockRef.current = true;
     setBusyId(`suspend:${uid}`);
     setFeedback(null);
     try {
       if (currentlySuspended) {
-        await adminRestoreUser(uid, 'Restored by administrator');
+        await adminRestoreUser(uid, 'Restored by administrator', { email, displayName });
         setFeedback({ type: 'success', text: `Restored account access for ${email}.` });
       } else {
-        await adminSuspendUser(uid, 'Suspended by administrator');
+        await adminSuspendUser(uid, 'Suspended by administrator', { email, displayName });
         setFeedback({ type: 'success', text: `Suspended processing access for ${email}.` });
       }
-      await refreshSaasOverview();
+      await refreshSaasOverview(false);
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -381,7 +448,12 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
     }
   };
 
-  const handleResetUserUsage = async (uid: string, email: string, planId: SaasPlanId) => {
+  const handleResetUserUsage = async (
+    uid: string,
+    email: string,
+    planId: SaasPlanId,
+    displayName?: string
+  ) => {
     if (actionLockRef.current) return;
     actionLockRef.current = true;
     setBusyId(`reset:${uid}`);
@@ -392,8 +464,10 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
         resetMonthlyUsage: true,
         resetAiCost: true,
         reason: 'Admin reset monthly tokens and AI budget cycle',
+        email,
+        displayName,
       });
-      await refreshSaasOverview();
+      await refreshSaasOverview(false);
       setFeedback({
         type: 'success',
         text: `Reset monthly tokens & AI cost cycle for ${email}.`,
@@ -445,22 +519,66 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
     const draft = planDrafts[planId];
     if (!draft) return;
 
+    const monthlyPriceUsd = Number(draft.monthlyPriceUsd);
+    const monthlyInputTokens = Number(draft.inputTokenLimit);
+    const monthlyOutputTokens = Number(draft.outputTokenLimit);
+    const dailyFileLimit =
+      draft.dailyFileLimit.trim() === '' ? null : Number(draft.dailyFileLimit);
+    const monthlyFileLimit =
+      draft.monthlyFileLimit.trim() === '' ? null : Number(draft.monthlyFileLimit);
+    const aiCostBudgetUsd =
+      draft.aiCostBudgetUsd.trim() === '' ? null : Number(draft.aiCostBudgetUsd);
+
+    if (
+      draft.monthlyPriceUsd.trim() === '' ||
+      !Number.isFinite(monthlyPriceUsd) ||
+      monthlyPriceUsd < 0
+    ) {
+      setFeedback({ type: 'error', text: 'Price must be a valid non-negative number.' });
+      return;
+    }
+    if (
+      draft.inputTokenLimit.trim() === '' ||
+      !Number.isFinite(monthlyInputTokens) ||
+      monthlyInputTokens < 1000
+    ) {
+      setFeedback({ type: 'error', text: 'Input token limit must be at least 1,000.' });
+      return;
+    }
+    if (
+      draft.outputTokenLimit.trim() === '' ||
+      !Number.isFinite(monthlyOutputTokens) ||
+      monthlyOutputTokens < 500
+    ) {
+      setFeedback({ type: 'error', text: 'Output token limit must be at least 500.' });
+      return;
+    }
+    if (dailyFileLimit !== null && (!Number.isFinite(dailyFileLimit) || dailyFileLimit < 1)) {
+      setFeedback({ type: 'error', text: 'Daily file limit must be empty or at least 1.' });
+      return;
+    }
+    if (monthlyFileLimit !== null && (!Number.isFinite(monthlyFileLimit) || monthlyFileLimit < 1)) {
+      setFeedback({ type: 'error', text: 'Total/monthly file limit must be empty or at least 1.' });
+      return;
+    }
+    if (aiCostBudgetUsd !== null && (!Number.isFinite(aiCostBudgetUsd) || aiCostBudgetUsd < 0)) {
+      setFeedback({ type: 'error', text: 'Private AI cost budget must be empty or non-negative.' });
+      return;
+    }
+
     actionLockRef.current = true;
     setBusyId(`plan:${planId}`);
     setFeedback(null);
     try {
-      const patch = {
-        monthlyPriceUsd: Number(draft.monthlyPriceUsd),
-        monthlyInputTokens: Number(draft.inputTokenLimit),
-        monthlyOutputTokens: Number(draft.outputTokenLimit),
-        dailyFileLimit: draft.dailyFileLimit.trim() === '' ? null : Number(draft.dailyFileLimit),
-        monthlyFileLimit:
-          draft.monthlyFileLimit.trim() === '' ? null : Number(draft.monthlyFileLimit),
-        aiCostBudgetUsd:
-          draft.aiCostBudgetUsd.trim() === '' ? null : Number(draft.aiCostBudgetUsd),
-      };
-      await adminUpdatePlanConfig(planId, patch);
-      await refreshSaasOverview();
+      await adminUpdatePlanConfig(planId, {
+        monthlyPriceUsd,
+        monthlyInputTokens,
+        monthlyOutputTokens,
+        dailyFileLimit,
+        monthlyFileLimit,
+        aiCostBudgetUsd,
+      });
+      await refreshSaasOverview(false);
       setFeedback({
         type: 'success',
         text: `Saved updated configuration for ${planId.replace('_', ' ').toUpperCase()} plan.`,
@@ -482,7 +600,7 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
     setBusyId(`ack:${alertId}`);
     try {
       await adminAcknowledgeAlert(alertId);
-      await refreshSaasOverview();
+      await refreshSaasOverview(false);
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -502,9 +620,15 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
     try {
       const nextRole = target.role === 'admin' ? 'user' : 'admin';
       await adminSetUserRole(currentUser.uid, target, nextRole);
+      await adminSyncUserRole(target.uid, {
+        role: nextRole,
+        email: target.email,
+        displayName: target.displayName,
+      });
+      await refreshSaasOverview(false);
       setFeedback({
         type: 'success',
-        text: `Set ${target.email} role to ${nextRole}.`,
+        text: `Set ${target.email} role to ${nextRole} across Firestore and Admin API RBAC.`,
       });
     } catch (err) {
       setFeedback({
@@ -582,15 +706,20 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {lastRefreshedAt && (
+            <span className="text-[11px] font-mono text-slate-500">
+              Synced {lastRefreshedAt}
+            </span>
+          )}
           <button
             type="button"
             disabled={loadingSaas}
-            onClick={() => void refreshSaasOverview()}
-            className="min-h-[38px] px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+            onClick={() => void refreshSaasOverview(true)}
+            className="min-h-[38px] px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingSaas ? 'animate-spin' : ''}`} />
-            <span>Refresh Live Metrics</span>
+            <span>{loadingSaas ? 'Refreshing...' : 'Refresh Live Metrics'}</span>
           </button>
           {saasOverview && (
             <button
@@ -740,11 +869,29 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
       {/* ==================== TAB 1: OVERVIEW & PROFIT ==================== */}
       {tab === 'overview' && (
         <div className="space-y-6">
+          {!saasOverview && saasError && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs sm:text-sm text-amber-900">
+                <p className="font-bold">Live Backend Metrics Temporarily Unavailable</p>
+                <p className="mt-0.5 text-amber-800">{saasError}</p>
+              </div>
+              <button
+                type="button"
+                disabled={loadingSaas}
+                onClick={() => void refreshSaasOverview(true)}
+                className="px-3.5 py-2 text-xs font-semibold text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg inline-flex items-center gap-1.5 self-start sm:self-center cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingSaas ? 'animate-spin' : ''}`} />
+                <span>Retry Metrics</span>
+              </button>
+            </div>
+          )}
+
           {/* Top KPI Grid */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white border border-slate-200 rounded-xl p-5">
               <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                <span>Monthly Revenue (MRR)</span>
+                <span>Monthly Revenue</span>
                 <DollarSign className="w-4 h-4 text-emerald-600" />
               </div>
               <p className="mt-2 text-2xl font-extrabold font-mono tabular-nums text-emerald-700">
@@ -855,6 +1002,34 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
       )}
 
       {/* ==================== TAB 2: PRIVATE AI COST BUDGET PROTECTION ==================== */}
+      {tab === 'budget' && !saasOverview && (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3">
+          {loadingSaas ? (
+            <div className="inline-flex items-center gap-2 text-sm text-slate-600">
+              <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+              <span>Loading private AI cost budget telemetry...</span>
+            </div>
+          ) : (
+            <>
+              <p className="text-sm font-semibold text-slate-900">
+                Unable to load AI Cost Budget telemetry
+              </p>
+              <p className="text-xs text-slate-600 max-w-md mx-auto">
+                {saasError || 'The backend admin overview has not loaded yet.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => void refreshSaasOverview(true)}
+                className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry Now</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
       {tab === 'budget' && saasOverview && (
         <div className="space-y-6">
           <div className="bg-slate-900 text-white rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -895,7 +1070,7 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
                     <th className="py-3 px-4">Plan</th>
-                    <th className="py-3 px-3 text-right">Price/mo</th>
+                    <th className="py-3 px-3 text-right">Price</th>
                     <th className="py-3 px-3 text-right">AI Cost Budget</th>
                     <th className="py-3 px-3 text-right">Actual AI Cost</th>
                     <th className="py-3 px-3 text-right">Remaining</th>
@@ -914,11 +1089,13 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
                         <td className="py-3 px-4 font-bold text-slate-900">
                           {row.planName}
                           <span className="block text-[11px] font-normal text-slate-500">
-                            {row.activeSubscribers} user{row.activeSubscribers === 1 ? '' : 's'}
+                            {row.activeSubscribers} {row.planId === 'day_pass' ? 'paid job' : 'user'}
+                            {row.activeSubscribers === 1 ? '' : 's'}
                           </span>
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold">
                           ${row.subscriptionPriceUsd}
+                          {row.planId === 'day_pass' ? '/file' : '/mo'}
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-indigo-700">
                           {row.aiCostBudgetPerUserUsd === null
@@ -1034,7 +1211,14 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
                           <button
                             type="button"
                             disabled={busyId === `reset:${sub.uid}`}
-                            onClick={() => void handleResetUserUsage(sub.uid, sub.email, sub.planId)}
+                            onClick={() =>
+                              void handleResetUserUsage(
+                                sub.uid,
+                                sub.email,
+                                sub.planId,
+                                sub.displayName
+                              )
+                            }
                             className="px-2.5 py-1 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg cursor-pointer"
                           >
                             Reset Usage
@@ -1058,6 +1242,34 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
       )}
 
       {/* ==================== TAB 3: PLAN PRICE, TOKEN, FILE & BUDGET CONTROLS ==================== */}
+      {tab === 'plans' && !saasOverview && (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3">
+          {loadingSaas ? (
+            <div className="inline-flex items-center gap-2 text-sm text-slate-600">
+              <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+              <span>Loading subscription plan controls...</span>
+            </div>
+          ) : (
+            <>
+              <p className="text-sm font-semibold text-slate-900">
+                Unable to load Plan Controls
+              </p>
+              <p className="text-xs text-slate-600 max-w-md mx-auto">
+                {saasError || 'The backend admin plan configuration has not loaded yet.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => void refreshSaasOverview(true)}
+                className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry Now</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
       {tab === 'plans' && saasOverview && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 flex items-center gap-2">
@@ -1077,7 +1289,7 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
                   <th className="py-3 px-4">Plan</th>
-                  <th className="py-3 px-3">Price ($/mo)</th>
+                  <th className="py-3 px-3">Price ($)</th>
                   <th className="py-3 px-3">Input Tokens/mo</th>
                   <th className="py-3 px-3">Output Tokens/mo</th>
                   <th className="py-3 px-3">Daily Files</th>
@@ -1101,6 +1313,11 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
                     <tr key={planId} className="hover:bg-slate-50/50">
                       <td className="py-3 px-4 font-bold text-slate-900 whitespace-nowrap">
                         {plan.name}
+                        {planId === 'day_pass' && (
+                          <span className="block text-[10px] font-normal text-slate-500">
+                            One-time per file
+                          </span>
+                        )}
                       </td>
                       <td className="py-3 px-3">
                         <input
@@ -1220,6 +1437,7 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
                           className="px-2.5 py-1 text-xs bg-white border border-slate-300 rounded-md text-slate-800 focus:border-blue-600 focus:outline-none cursor-pointer"
                         >
                           <option value="free">Free ($0/mo)</option>
+                          <option value="day_pass">Pay Per File ($5/file)</option>
                           <option value="small">Small ($99/mo)</option>
                           <option value="medium">Medium ($299/mo)</option>
                           <option value="long">Long ($599/mo)</option>
@@ -1259,7 +1477,12 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
                                 type="button"
                                 disabled={busyId === `suspend:${u.uid}`}
                                 onClick={() =>
-                                  void handleToggleSuspend(u.uid, u.email, isSuspended)
+                                  void handleToggleSuspend(
+                                    u.uid,
+                                    u.email,
+                                    isSuspended,
+                                    u.displayName
+                                  )
                                 }
                                 className={`px-2 py-1 text-xs font-semibold rounded-md inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
                                   isSuspended

@@ -317,8 +317,34 @@ export async function downloadPayPerFileResult(
 // PRIVATE ADMIN-ONLY API CLIENT (Server verifies requireAdminAuth on every route)
 // ============================================================================
 
+export interface AdminHealthResponse {
+  ok: boolean;
+  service: string;
+  adminEmail: string;
+  timestamp: string;
+  trackedUsers: number;
+  trackedPayments: number;
+  aiProcessingGloballyPaused: boolean;
+}
+
+export async function fetchAdminHealth(): Promise<AdminHealthResponse> {
+  return apiClient.get<AdminHealthResponse>(`/api/admin/health?_t=${Date.now()}`, {
+    maxRetries: 1,
+    headers: {
+      'Cache-Control': 'no-cache',
+      Pragma: 'no-cache',
+    },
+  });
+}
+
 export async function fetchAdminOverview(): Promise<AdminDashboardSnapshot> {
-  return apiClient.get<AdminDashboardSnapshot>('/api/admin/overview', { maxRetries: 1 });
+  return apiClient.get<AdminDashboardSnapshot>(`/api/admin/overview?_t=${Date.now()}`, {
+    maxRetries: 1,
+    headers: {
+      'Cache-Control': 'no-cache',
+      Pragma: 'no-cache',
+    },
+  });
 }
 
 export async function adminUpdatePlanConfig(
@@ -351,19 +377,50 @@ export async function adminSetAiControl(params: {
   );
 }
 
-export async function adminSuspendUser(uid: string, reason?: string): Promise<void> {
+export async function adminSuspendUser(
+  uid: string,
+  reason?: string,
+  targetProfile?: { email?: string; displayName?: string }
+): Promise<void> {
   await apiClient.post(
     `/api/admin/users/${encodeURIComponent(uid)}/suspend`,
-    { reason },
+    {
+      reason,
+      email: targetProfile?.email,
+      displayName: targetProfile?.displayName,
+    },
     { maxRetries: 0, dedupeKey: `/api/admin/users/${uid}/suspend` }
   );
 }
 
-export async function adminRestoreUser(uid: string, reason?: string): Promise<void> {
+export async function adminRestoreUser(
+  uid: string,
+  reason?: string,
+  targetProfile?: { email?: string; displayName?: string }
+): Promise<void> {
   await apiClient.post(
     `/api/admin/users/${encodeURIComponent(uid)}/restore`,
-    { reason },
+    {
+      reason,
+      email: targetProfile?.email,
+      displayName: targetProfile?.displayName,
+    },
     { maxRetries: 0, dedupeKey: `/api/admin/users/${uid}/restore` }
+  );
+}
+
+export async function adminSyncUserRole(
+  uid: string,
+  params: {
+    role: 'user' | 'admin';
+    email?: string;
+    displayName?: string;
+  }
+): Promise<void> {
+  await apiClient.post(
+    `/api/admin/users/${encodeURIComponent(uid)}/role`,
+    params,
+    { maxRetries: 0, dedupeKey: `/api/admin/users/${uid}/role` }
   );
 }
 
@@ -375,6 +432,8 @@ export async function adminUpdateUserSubscription(
     resetMonthlyUsage?: boolean;
     resetAiCost?: boolean;
     reason?: string;
+    email?: string;
+    displayName?: string;
   }
 ): Promise<void> {
   await apiClient.post(

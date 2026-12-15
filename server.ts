@@ -206,6 +206,41 @@ function handleRouteError(res: Response, err: unknown, routeLabel: string): void
   sendClassifiedAiError(res, err, routeLabel);
 }
 
+function handleAdminRouteError(
+  res: Response,
+  err: unknown,
+  routeLabel: string,
+  actorUid?: string
+): void {
+  if (err instanceof SaasEnforcementError) {
+    console.warn(`[ADMIN_API] ${routeLabel} rejected (${err.status} ${err.code}): ${err.message}`, {
+      actorUid: actorUid || 'unknown',
+    });
+    res.status(err.status).json({
+      error: err.message,
+      code: err.code,
+      status: err.status,
+      retryable: false,
+      ...(err.details ? { details: err.details } : {}),
+    });
+    return;
+  }
+
+  const message = err instanceof Error ? err.message : String(err ?? 'Unknown admin error');
+  console.error(`[ADMIN_API_ERROR] ${routeLabel} failed with HTTP 500`, {
+    actorUid: actorUid || 'unknown',
+    message,
+    stack: err instanceof Error ? err.stack : undefined,
+  });
+
+  res.status(500).json({
+    error: 'Admin service encountered an unexpected server error (HTTP 500). Please click Refresh Live Metrics or try again.',
+    code: 'ADMIN_INTERNAL_ERROR',
+    status: 500,
+    retryable: true,
+  });
+}
+
 function extractGeminiTokenUsage(
   response: { text?: string; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number } },
   fallbackInputChars: number
@@ -1527,17 +1562,40 @@ app.post(
 // PRIVATE ADMIN-ONLY MANAGEMENT & AI COST BUDGET PROTECTION ROUTES
 // Strictly verified by requireFirebaseAuth + requireAdminAuth + rateLimitAdmin
 // ============================================================================
+app.use('/api/admin', (_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  next();
+});
+
+app.get(
+  '/api/admin/health',
+  requireFirebaseAuth,
+  requireAdminAuth,
+  rateLimitAdmin,
+  (req: AuthenticatedRequest, res: Response) => {
+    res.json({
+      ok: true,
+      adminVerified: true,
+      uid: req.authUser?.uid || '',
+      email: req.authUser?.email || '',
+      timestamp: new Date().toISOString(),
+    });
+  }
+);
+
 app.get(
   '/api/admin/overview',
   requireFirebaseAuth,
   requireAdminAuth,
   rateLimitAdmin,
-  async (_req: AuthenticatedRequest, res: Response) => {
+  async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const snapshot = await saasStore.getAdminDashboardSnapshot();
+      const snapshot = await saasStore.getAdminDashboardSnapshot(new Date(), toSaasAuth(req));
       res.json(snapshot);
     } catch (err) {
-      handleRouteError(res, err, '/api/admin/overview');
+      handleAdminRouteError(res, err, '/api/admin/overview', req.authUser?.uid);
     }
   }
 );
@@ -1574,7 +1632,7 @@ app.patch(
       });
       res.json({ plan: updated });
     } catch (err) {
-      handleRouteError(res, err, '/api/admin/plans/:planId');
+      handleAdminRouteError(res, err, '/api/admin/plans/:planId', req.authUser?.uid);
     }
   }
 );
@@ -1604,7 +1662,7 @@ app.post(
       });
       res.json({ aiControl: control });
     } catch (err) {
-      handleRouteError(res, err, '/api/admin/ai-control');
+      handleAdminRouteError(res, err, '/api/admin/ai-control', req.authUser?.uid);
     }
   }
 );
@@ -1617,11 +1675,21 @@ app.post(
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const targetUid = String(req.params.uid || '').trim();
-      const { reason } = (req.body || {}) as { reason?: string };
-      const user = await saasStore.adminSetUserSuspension(toSaasAuth(req), targetUid, true, reason);
+      const { reason, email, displayName } = (req.body || {}) as {
+        reason?: string;
+        email?: string;
+        displayName?: string;
+      };
+      const user = await saasStore.adminSetUserSuspension(
+        toSaasAuth(req),
+        targetUid,
+        true,
+        reason,
+        { email, displayName }
+      );
       res.json({ user });
     } catch (err) {
-      handleRouteError(res, err, '/api/admin/users/:uid/suspend');
+      handleAdminRouteError(res, err, '/api/admin/users/:uid/suspend', req.authUser?.uid);
     }
   }
 );
@@ -1634,11 +1702,55 @@ app.post(
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const targetUid = String(req.params.uid || '').trim();
-      const { reason } = (req.body || {}) as { reason?: string };
-      const user = await saasStore.adminSetUserSuspension(toSaasAuth(req), targetUid, false, reason);
+      const { reason, email, displayName } = (req.body || {}) as {
+        reason?: string;
+        email?: string;
+        displayName?: string;
+      };
+      const user = await saasStore.adminSetUserSuspension(
+        toSaasAuth(req),
+        targetUid,
+        false,
+        reason,
+        { email, displayName }
+      );
       res.json({ user });
     } catch (err) {
-      handleRouteError(res, err, '/api/admin/users/:uid/restore');
+      handleAdminRouteError(res, err, '/api/admin/users/:uid/restore', req.authUser?.uid);
+    }
+  }
+);
+
+app.post(
+  '/api/admin/users/:uid/role',
+  requireFirebaseAuth,
+  requireAdminAuth,
+  rateLimitAdmin,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const targetUid = String(req.params.uid || '').trim();
+      const body = (req.body || {}) as {
+        role?: 'user' | 'admin';
+        email?: string;
+        displayName?: string;
+      };
+      if (body.role !== 'user' && body.role !== 'admin') {
+        res.status(400).json({
+          error: 'Valid target role ("user" or "admin") is required.',
+          code: 'INVALID_ROLE',
+          retryable: false,
+        });
+        return;
+      }
+      const user = await saasStore.adminSetUserRole(
+        toSaasAuth(req),
+        targetUid,
+        body.role,
+        { email: body.email, displayName: body.displayName }
+      );
+      res.json({ user });
+    } catch (err) {
+      handleAdminRouteError(res, err, '/api/admin/users/:uid/role', req.authUser?.uid);
     }
   }
 );
@@ -1658,6 +1770,8 @@ app.post(
         resetUsage?: boolean;
         resetAiCost?: boolean;
         resetAiBudget?: boolean;
+        email?: string;
+        displayName?: string;
         reason?: string;
       };
       if (!body.planId || !PLAN_ORDER.includes(body.planId)) {
@@ -1669,10 +1783,12 @@ app.post(
         status: body.status,
         resetUsage: Boolean(body.resetUsage ?? body.resetMonthlyUsage),
         resetAiBudget: Boolean(body.resetAiBudget ?? body.resetAiCost),
+        email: typeof body.email === 'string' ? body.email : undefined,
+        displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
       });
       res.json({ user });
     } catch (err) {
-      handleRouteError(res, err, '/api/admin/subscriptions/:uid');
+      handleAdminRouteError(res, err, '/api/admin/subscriptions/:uid', req.authUser?.uid);
     }
   }
 );
@@ -1685,10 +1801,10 @@ app.post(
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const alertId = String(req.params.alertId || '').trim();
-      await saasStore.adminAcknowledgeAlert(toSaasAuth(req), alertId);
-      res.json({ ok: true });
+      const result = await saasStore.adminAcknowledgeAlert(toSaasAuth(req), alertId);
+      res.json({ ok: true, ...result });
     } catch (err) {
-      handleRouteError(res, err, '/api/admin/alerts/:alertId/ack');
+      handleAdminRouteError(res, err, '/api/admin/alerts/:alertId/ack', req.authUser?.uid);
     }
   }
 );
