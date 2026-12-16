@@ -11,10 +11,13 @@ import {
   getKolkataDateKey,
   getKolkataMonthKey,
   getNextKolkataMidnightIso,
+  getPayPerFileOfferForRegion,
   isDayPassPlan,
   isPaidPlan,
   normalizePlanId,
-  PAY_PER_FILE_PRICE_USD,
+  PAY_PER_FILE_GLOBAL_PRICE_USD,
+  PAY_PER_FILE_INDIA_ORIGINAL_PRICE_USD,
+  PAY_PER_FILE_INDIA_PRICE_USD,
   PLAN_ORDER,
   REFERRAL_ONE_TIME_BONUS_FILES,
   REFERRAL_REQUIRED_FRIEND_FILES,
@@ -36,6 +39,7 @@ import {
   type PublicPlanConfig,
   type PublicUsageRecord,
   type SaasPlanId,
+  type SpecialOfferRegion,
   type SubscriptionStatus,
   type UserBillingSnapshot,
 } from '../src/shared/saasPlans.ts';
@@ -98,9 +102,10 @@ interface StoredPayPerFileJob {
   uid: string;
   email: string;
   fileName: string;
-  fileType: 'csv' | 'xlsx';
+  fileType: 'csv' | 'xlsx' | 'pdf';
   fileSize: number;
   priceUsd: number;
+  region?: SpecialOfferRegion;
   currency: string;
   paymentStatus: PayPerFilePaymentStatus;
   processingStatus: PayPerFileProcessingStatus;
@@ -186,7 +191,7 @@ function cloneDefaultPlans(): Record<SaasPlanId, AdminPlanConfig> {
 
 function createEmptyDb(): SaasDatabaseSchema {
   return {
-    version: 3,
+    version: 4,
     aiProcessingGloballyPaused: false,
     plans: cloneDefaultPlans(),
     users: {},
@@ -243,9 +248,9 @@ export class SaasStore {
           }
         }
 
-        // Migrate v1/v2 persisted stores cleanly to v3:
-        // - Free plan: 1 file total (down from 3)
-        // - Pay Per File ($5 one-time per file) synced
+        // Migrate v1/v2/v3 persisted stores cleanly to v4:
+        // - Free plan: 1 file total
+        // - Pay Per File (India $6 Special Offer / Global $15, 1 file access, PDF enabled)
         if (persistedVersion < 3) {
           mergedPlans.free = {
             ...mergedPlans.free,
@@ -254,6 +259,8 @@ export class SaasStore {
             tagline: DEFAULT_ADMIN_PLANS.free.tagline,
             features: [...DEFAULT_ADMIN_PLANS.free.features],
           };
+        }
+        if (persistedVersion < 4) {
           mergedPlans.day_pass = {
             ...DEFAULT_ADMIN_PLANS.day_pass,
             features: [...DEFAULT_ADMIN_PLANS.day_pass.features],
@@ -349,7 +356,7 @@ export class SaasStore {
         return {
           ...defaults,
           ...parsed,
-          version: 3,
+          version: 4,
           aiProcessingGloballyPaused: Boolean(parsed.aiProcessingGloballyPaused),
           plans: mergedPlans,
           users: normalizedUsers,
@@ -568,7 +575,7 @@ export class SaasStore {
     const cycleEndMs = Date.parse(existing.billingCycleEnd);
     if (Number.isFinite(cycleEndMs) && now.getTime() >= cycleEndMs) {
       if (isDayPassPlan(existing.planId)) {
-        // $5 Day Pass is a one-time 24-hour pass -> cleanly transition back to Free plan on expiry
+        // Pay Per File / Day Pass is a one-time 24-hour pass -> cleanly transition back to Free plan on expiry
         existing.planId = 'free';
         existing.subscriptionStatus = 'active';
         existing.cancelAtPeriodEnd = false;
@@ -660,13 +667,13 @@ export class SaasStore {
 
       if ((format === 'pdf' || format === 'docx') && !hasPaidPdfDocxEntitlement) {
         throw new SaasEnforcementError(
-          `PDF and Word (DOCX) exports require an active Medium, Long, or Very Long subscription. Your current plan (${plan.name}) supports Excel, CSV, and JSON exports.`,
+          `PDF and Word (DOCX) exports require Pay Per File, Medium, Long, or Very Long plan access. Your current plan (${plan.name}) supports Excel, CSV, and JSON exports.`,
           403,
           'EXPORT_PLAN_REQUIRED',
           {
             format,
             currentPlanId: user.planId,
-            requiredPlans: ['medium', 'long', 'very_long'],
+            requiredPlans: ['day_pass', 'medium', 'long', 'very_long'],
           }
         );
       }
@@ -683,9 +690,38 @@ export class SaasStore {
 
   /**
    * Public plan catalog — strictly strips aiCostBudgetUsd and internal operational fields.
+   * Projects Pay Per File pricing by region:
+   * - India ('IN'): $6 Special Offer (Original Price: $20), 1 file access, PDF upload & download.
+   * - Other Countries ('GLOBAL'): $15, 1 file access only, PDF upload & download (never shows $6 or $20).
    */
-  getPublicPlans(): PublicPlanConfig[] {
-    return PLAN_ORDER.map((id) => toPublicPlanConfig(this.db.plans[id]));
+  getPublicPlans(region: SpecialOfferRegion = 'GLOBAL'): PublicPlanConfig[] {
+    return PLAN_ORDER.map((id) => {
+      const base = toPublicPlanConfig(this.db.plans[id]);
+      if (id === 'day_pass') {
+        if (region === 'IN') {
+          base.monthlyPriceUsd = this.db.plans.day_pass.monthlyPriceUsd || PAY_PER_FILE_INDIA_PRICE_USD;
+          base.tagline = `India Special Offer — Pay $${base.monthlyPriceUsd} once (Original $${PAY_PER_FILE_INDIA_ORIGINAL_PRICE_USD}) for 1 CSV, Excel, or PDF file.`;
+          base.features = [
+            `SPECIAL OFFER: Original $${PAY_PER_FILE_INDIA_ORIGINAL_PRICE_USD} → Offer $${base.monthlyPriceUsd}`,
+            'Only 1 File Access Per Payment (No Auto-Renewal)',
+            'PDF Upload & PDF Download Available',
+            'AI Cleaning, Analysis & Before/After Preview',
+            'CSV and Excel Upload & Secure Download',
+          ];
+        } else {
+          base.monthlyPriceUsd = PAY_PER_FILE_GLOBAL_PRICE_USD;
+          base.tagline = `Pay $${PAY_PER_FILE_GLOBAL_PRICE_USD} once for 1 file access (PDF, CSV & Excel supported).`;
+          base.features = [
+            `$${PAY_PER_FILE_GLOBAL_PRICE_USD} One-Time Payment — Only 1 File Access`,
+            'No Subscription — Never Auto-Renewed',
+            'PDF Upload & PDF Download Available',
+            'AI Cleaning, Analysis & Before/After Preview',
+            'CSV and Excel Upload & Secure Download',
+          ];
+        }
+      }
+      return base;
+    });
   }
 
   getPlan(planId: SaasPlanId): AdminPlanConfig {
@@ -698,8 +734,12 @@ export class SaasStore {
 
   async getUserBillingSnapshot(
     authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
-    now: Date = new Date()
+    now: Date = new Date(),
+    regionContext?: { trustedCountryCode?: string | null; regionHint?: string | null }
   ): Promise<UserBillingSnapshot> {
+    const resolvedOffer = regionContext
+      ? this.resolveSpecialOfferRegion(regionContext)
+      : this.resolveSpecialOfferRegion({ regionHint: 'GLOBAL' });
     return this.withLock(() => {
       const user = this.ensureUserRecordInternal(authUser, now);
       const plan = this.db.plans[user.planId];
@@ -750,6 +790,15 @@ export class SaasStore {
           createdAt: p.createdAt,
         }));
 
+      const activeSub = this.db.subscriptions[user.uid];
+      const effectiveMonthlyPriceUsd =
+        activeSub &&
+        activeSub.planId === user.planId &&
+        activeSub.status === 'active' &&
+        Number.isFinite(activeSub.monthlyPriceUsd)
+          ? activeSub.monthlyPriceUsd
+          : plan.monthlyPriceUsd;
+
       return {
         uid: user.uid,
         email: user.email,
@@ -758,7 +807,7 @@ export class SaasStore {
         suspended: user.suspended,
         planId: user.planId,
         planName: plan.name,
-        monthlyPriceUsd: plan.monthlyPriceUsd,
+        monthlyPriceUsd: effectiveMonthlyPriceUsd,
         billingInterval: plan.billingInterval,
         subscriptionStatus: user.subscriptionStatus,
         cancelAtPeriodEnd: user.cancelAtPeriodEnd,
@@ -787,6 +836,8 @@ export class SaasStore {
         referralRewardGranted: user.referralRewardGranted,
         paymentProviderConfigured: this.isPaymentProviderConfigured(),
         aiGloballyPaused: this.db.aiProcessingGloballyPaused || plan.aiProcessingPaused,
+        detectedRegion: resolvedOffer.region,
+        payPerFileOffer: getPayPerFileOfferForRegion(resolvedOffer.region),
         recentUsage,
         recentPayments,
       };
@@ -898,7 +949,7 @@ export class SaasStore {
    * Enforces:
    *  1. Active non-suspended account
    *  2. Active subscription
-   *  3. Free plan = 1 file total (not per month), Day Pass ($5/day) = 1 file/day, Monthly Paid = 2 files/day (resets 12:00 AM IST)
+   *  3. Free plan = 1 file total (not per month), Pay Per File = 1 file access, Monthly Paid = 2 files/day (resets 12:00 AM IST)
    *  4. Automatic fallback to earned Referral Bonus Files (+1 one-time when referred friend uses 2 files)
    *  5. Monthly input & output token balances > 0
    *  6. Duplicate rapid request prevention
@@ -963,7 +1014,7 @@ export class SaasStore {
           } else {
             const nextReset = getNextKolkataMidnightIso(now);
             const resetMsg = isDayPassPlan(user.planId)
-              ? `Day Pass file limit reached (${user.dailyFilesUsed}/${dailyLimit} file used today). Buy another $5 Day Pass or upgrade to a monthly plan for 2 files/day.`
+              ? `Pay Per File limit reached (${user.dailyFilesUsed}/${dailyLimit} file used). Purchase another Pay Per File pass or upgrade to a monthly plan for 2 files/day.`
               : `Daily file limit reached (${user.dailyFilesUsed}/${dailyLimit} files used today). Your ${dailyLimit} daily file credits will reset at 12:00 AM Asia/Kolkata.`;
             throw new SaasEnforcementError(
               resetMsg,
@@ -986,7 +1037,7 @@ export class SaasStore {
             useBonusFile = true;
           } else {
             throw new SaasEnforcementError(
-              `Free Plan file limit reached (${user.monthlyFilesUsed}/${totalFreeLimit} file total). Buy a $5 Day Pass for 1 file today, upgrade to a monthly plan for 2 files/day, or refer a friend (when they use 2 files, you receive +1 bonus file).`,
+              `Free Plan file limit reached (${user.monthlyFilesUsed}/${totalFreeLimit} file total). Choose Pay Per File for 1 file access, upgrade to a monthly plan for 2 files/day, or refer a friend (when they use 2 files, you receive +1 bonus file).`,
               429,
               'FREE_FILE_LIMIT_REACHED',
               {
@@ -1402,7 +1453,12 @@ export class SaasStore {
    */
   async createCheckoutSession(
     authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
-    params: { planId: SaasPlanId; appBaseUrl: string }
+    params: {
+      planId: SaasPlanId;
+      appBaseUrl: string;
+      trustedCountryCode?: string | null;
+      regionHint?: string | null;
+    }
   ): Promise<{ checkoutUrl: string; sessionId: string }> {
     const planId = normalizePlanId(params.planId);
     if (!isPaidPlan(planId)) {
@@ -1429,11 +1485,23 @@ export class SaasStore {
       throw new SaasEnforcementError('Suspended accounts cannot purchase subscriptions.', 403, 'ACCOUNT_SUSPENDED');
     }
 
-    const envPriceKey = `STRIPE_PRICE_${planId.toUpperCase()}`;
-    const configuredPriceId = process.env[envPriceKey]?.trim();
+    const dayPass = isDayPassPlan(planId);
+    const regionalOffer = dayPass
+      ? this.resolveSpecialOfferRegion({
+          trustedCountryCode: params.trustedCountryCode,
+          regionHint: params.regionHint,
+        })
+      : null;
+    const effectivePriceUsd = regionalOffer ? regionalOffer.priceUsd : plan.monthlyPriceUsd;
+
+    const envPriceKey = dayPass && regionalOffer
+      ? `STRIPE_PRICE_DAY_PASS_${regionalOffer.region}`
+      : `STRIPE_PRICE_${planId.toUpperCase()}`;
+    const configuredPriceId =
+      process.env[envPriceKey]?.trim() ||
+      (dayPass ? process.env.STRIPE_PRICE_DAY_PASS?.trim() : undefined);
 
     const baseUrl = params.appBaseUrl.replace(/\/+$/, '');
-    const dayPass = isDayPassPlan(planId);
     const form = new URLSearchParams();
     form.set('mode', dayPass ? 'payment' : 'subscription');
     form.set('success_url', `${baseUrl}/?checkout=success&plan=${planId}&session_id={CHECKOUT_SESSION_ID}`);
@@ -1444,9 +1512,12 @@ export class SaasStore {
     }
     form.set('metadata[uid]', user.uid);
     form.set('metadata[planId]', planId);
-    if (dayPass) {
+    if (dayPass && regionalOffer) {
+      form.set('metadata[offerRegion]', regionalOffer.region);
+      form.set('metadata[expectedPriceUsd]', String(effectivePriceUsd));
       form.set('payment_intent_data[metadata][uid]', user.uid);
       form.set('payment_intent_data[metadata][planId]', planId);
+      form.set('payment_intent_data[metadata][offerRegion]', regionalOffer.region);
     } else {
       form.set('subscription_data[metadata][uid]', user.uid);
       form.set('subscription_data[metadata][planId]', planId);
@@ -1457,20 +1528,22 @@ export class SaasStore {
       form.set('line_items[0][quantity]', '1');
     } else {
       form.set('line_items[0][price_data][currency]', 'usd');
-      form.set('line_items[0][price_data][unit_amount]', String(Math.round(plan.monthlyPriceUsd * 100)));
+      form.set('line_items[0][price_data][unit_amount]', String(Math.round(effectivePriceUsd * 100)));
       if (!dayPass) {
         form.set('line_items[0][price_data][recurring][interval]', 'month');
       }
       form.set(
         'line_items[0][price_data][product_data][name]',
-        dayPass
-          ? `Data Clean AI — ${plan.name} ($${plan.monthlyPriceUsd} / 1 File Per-Day Pass)`
+        dayPass && regionalOffer
+          ? regionalOffer.region === 'IN'
+            ? `Data Clean AI — India Special Offer ($${effectivePriceUsd}, Original $${PAY_PER_FILE_INDIA_ORIGINAL_PRICE_USD})`
+            : `Data Clean AI — Pay Per File ($${effectivePriceUsd} · 1 File Access)`
           : `Data Clean AI — ${plan.name} Plan`
       );
       form.set(
         'line_items[0][price_data][product_data][description]',
         dayPass
-          ? `1 File Per-Day Buy Option · Valid for 24 hours · ${plan.monthlyInputTokens.toLocaleString()} Input / ${plan.monthlyOutputTokens.toLocaleString()} Output Tokens`
+          ? `Only 1 File Access (CSV, Excel & PDF Upload/Download) · ${plan.monthlyInputTokens.toLocaleString()} Input / ${plan.monthlyOutputTokens.toLocaleString()} Output Tokens`
           : `${plan.monthlyInputTokens.toLocaleString()} Input Tokens · ${plan.monthlyOutputTokens.toLocaleString()} Output Tokens · ${plan.dailyFileLimit} files/day`
       );
       form.set('line_items[0][quantity]', '1');
@@ -1506,8 +1579,8 @@ export class SaasStore {
         uid: user.uid,
         email: user.email,
         planId,
-        planName: plan.name,
-        amountUsd: plan.monthlyPriceUsd,
+        planName: dayPass ? `Pay Per File ($${effectivePriceUsd}/file)` : plan.name,
+        amountUsd: effectivePriceUsd,
         currency: 'USD',
         status: 'pending',
         eventType: 'checkout.session.created',
@@ -1522,6 +1595,41 @@ export class SaasStore {
     });
 
     return { checkoutUrl: payload.url, sessionId: payload.id };
+  }
+
+  /**
+   * Resolves the authoritative regional pricing for single-file Pay Per File access (`IN` vs `GLOBAL`).
+   * Trusted edge/CDN country headers always override client hints so users outside India
+   * cannot spoof the India-only $6 Special Offer (Original $20). Non-India countries pay $15 (1 file access).
+   */
+  resolveSpecialOfferRegion(params: {
+    trustedCountryCode?: string | null;
+    regionHint?: string | null;
+  }): {
+    region: SpecialOfferRegion;
+    priceUsd: number;
+    originalPriceUsd: number | null;
+    countryCode: string | null;
+  } {
+    const trusted = (params.trustedCountryCode || '').trim().toUpperCase();
+    if (trusted && /^[A-Z]{2}$/.test(trusted) && trusted !== 'XX' && trusted !== 'T1') {
+      const isIndia = trusted === 'IN';
+      return {
+        region: isIndia ? 'IN' : 'GLOBAL',
+        priceUsd: isIndia ? PAY_PER_FILE_INDIA_PRICE_USD : PAY_PER_FILE_GLOBAL_PRICE_USD,
+        originalPriceUsd: isIndia ? PAY_PER_FILE_INDIA_ORIGINAL_PRICE_USD : null,
+        countryCode: trusted,
+      };
+    }
+
+    const hint = (params.regionHint || '').trim().toUpperCase();
+    const isIndia = hint === 'IN' || hint === 'INDIA';
+    return {
+      region: isIndia ? 'IN' : 'GLOBAL',
+      priceUsd: isIndia ? PAY_PER_FILE_INDIA_PRICE_USD : PAY_PER_FILE_GLOBAL_PRICE_USD,
+      originalPriceUsd: isIndia ? PAY_PER_FILE_INDIA_ORIGINAL_PRICE_USD : null,
+      countryCode: isIndia ? 'IN' : null,
+    };
   }
 
   /**
@@ -1612,12 +1720,15 @@ export class SaasStore {
         if (isPayPerFileWebhook) {
           const job = this.db.payPerFileJobs[metadata.jobId.trim()];
           if (job && job.uid === targetUser.uid) {
+            const expectedPriceUsd =
+              job.priceUsd ||
+              (metadata.offerRegion === 'IN' ? PAY_PER_FILE_INDIA_PRICE_USD : PAY_PER_FILE_GLOBAL_PRICE_USD);
             if (event.type === 'checkout.session.completed') {
               const paymentStatus = String(obj.payment_status || '');
               const amountTotalCents =
-                typeof obj.amount_total === 'number' ? obj.amount_total : PAY_PER_FILE_PRICE_USD * 100;
+                typeof obj.amount_total === 'number' ? obj.amount_total : expectedPriceUsd * 100;
               const amountUsd = Number((amountTotalCents / 100).toFixed(2));
-              if (paymentStatus === 'paid' && amountTotalCents >= PAY_PER_FILE_PRICE_USD * 100) {
+              if (paymentStatus === 'paid' && amountTotalCents >= expectedPriceUsd * 100) {
                 if (job.paymentStatus === 'paid') {
                   actionSummary = `duplicate_pay_per_file_${job.id}`;
                 } else {
@@ -1641,7 +1752,7 @@ export class SaasStore {
                     uid: targetUser.uid,
                     email: targetUser.email,
                     planId: 'day_pass',
-                    planName: 'Pay Per File ($5/file)',
+                    planName: `Pay Per File ($${expectedPriceUsd}/file)`,
                     amountUsd,
                     currency: String(obj.currency || 'usd').toUpperCase(),
                     status: 'succeeded',
@@ -1673,8 +1784,8 @@ export class SaasStore {
                   uid: targetUser.uid,
                   email: targetUser.email,
                   planId: 'day_pass',
-                  planName: 'Pay Per File ($5/file)',
-                  amountUsd: job.priceUsd,
+                  planName: `Pay Per File ($${expectedPriceUsd}/file)`,
+                  amountUsd: expectedPriceUsd,
                   currency: String(obj.currency || 'usd').toUpperCase(),
                   status: 'failed',
                   eventType: event.type,
@@ -1685,7 +1796,7 @@ export class SaasStore {
                   providerPaymentIntentId:
                     typeof obj.payment_intent === 'string' ? obj.payment_intent : '',
                   webhookEventId: event.id,
-                  failureReason: 'One-time $5 payment failed or expired.',
+                  failureReason: `One-time $${expectedPriceUsd} payment failed or expired.`,
                   createdAt: nowIso,
                 });
                 actionSummary = `failed_pay_per_file_${job.id}`;
@@ -1695,13 +1806,24 @@ export class SaasStore {
         } else if (event.type === 'checkout.session.completed') {
           const paymentStatus = String(obj.payment_status || '');
           const planId = normalizePlanId(metadata.planId);
-          if (paymentStatus === 'paid' && isPaidPlan(planId)) {
+          const dayPass = isDayPassPlan(planId);
+          const offerRegion: SpecialOfferRegion | null =
+            metadata.offerRegion === 'IN' ? 'IN' : metadata.offerRegion === 'GLOBAL' ? 'GLOBAL' : null;
+          const expectedPlanPriceUsd =
+            dayPass && offerRegion
+              ? offerRegion === 'IN'
+                ? PAY_PER_FILE_INDIA_PRICE_USD
+                : PAY_PER_FILE_GLOBAL_PRICE_USD
+              : this.db.plans[planId].monthlyPriceUsd;
+          const amountTotalCents =
+            typeof obj.amount_total === 'number'
+              ? obj.amount_total
+              : expectedPlanPriceUsd * 100;
+          const hasValidAmount = amountTotalCents >= expectedPlanPriceUsd * 100;
+
+          if (paymentStatus === 'paid' && isPaidPlan(planId) && hasValidAmount) {
             const plan = this.db.plans[planId];
-            const dayPass = isDayPassPlan(planId);
-            const amountUsd =
-              typeof obj.amount_total === 'number'
-                ? Number((obj.amount_total / 100).toFixed(2))
-                : plan.monthlyPriceUsd;
+            const amountUsd = Number((amountTotalCents / 100).toFixed(2));
             const periodEnd = new Date(
               now.getTime() + (dayPass ? ONE_DAY_MS : THIRTY_DAYS_MS)
             ).toISOString();
@@ -1720,13 +1842,18 @@ export class SaasStore {
             if (subscriptionId) targetUser.stripeSubscriptionId = subscriptionId;
             targetUser.updatedAt = nowIso;
 
+            const recordedPlanPriceUsd = dayPass ? amountUsd : plan.monthlyPriceUsd;
+            const recordedPlanName = dayPass
+              ? `Pay Per File ($${recordedPlanPriceUsd}/file)`
+              : plan.name;
+
             this.db.subscriptions[targetUser.uid] = {
               id: this.db.subscriptions[targetUser.uid]?.id || makeId('sub'),
               uid: targetUser.uid,
               email: targetUser.email,
               planId,
               status: 'active',
-              monthlyPriceUsd: plan.monthlyPriceUsd,
+              monthlyPriceUsd: recordedPlanPriceUsd,
               provider: 'stripe',
               providerCustomerId: customerId || targetUser.stripeCustomerId,
               providerSubscriptionId: subscriptionId || targetUser.stripeSubscriptionId,
@@ -1742,7 +1869,7 @@ export class SaasStore {
               uid: targetUser.uid,
               email: targetUser.email,
               planId,
-              planName: plan.name,
+              planName: recordedPlanName,
               amountUsd,
               currency: String(obj.currency || 'usd').toUpperCase(),
               status: 'succeeded',
@@ -1911,8 +2038,9 @@ export class SaasStore {
   }
 
   // ============================================================================
-  // $5 ONE-TIME PER FILE PAYMENT & SINGLE-JOB PROCESSING ENGINE
-  // Strictly server-verified: 1 successful $5 payment = 1 specific file job.
+  // ONE-TIME PAYMENT PER FILE & SINGLE-JOB PROCESSING ENGINE
+  // India Special Offer: $6 (Original $20) | Other Countries: $15 (1 file access)
+  // Strictly server-verified: 1 successful payment = 1 specific file job.
   // Never auto-renews; never trusts client success without server/webhook proof.
   // ============================================================================
 
@@ -1924,6 +2052,7 @@ export class SaasStore {
       fileType: job.fileType,
       fileSize: job.fileSize,
       priceUsd: job.priceUsd,
+      region: job.region,
       currency: job.currency,
       paymentStatus: job.paymentStatus,
       processingStatus: job.processingStatus,
@@ -1961,12 +2090,14 @@ export class SaasStore {
     authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
     input: {
       fileName: string;
-      fileType: 'csv' | 'xlsx';
+      fileType: 'csv' | 'xlsx' | 'pdf';
       fileSize: number;
       columns: string[];
       rows: Record<string, string>[];
       rawCsvText: string;
       qualityScoreBefore: number;
+      trustedCountryCode?: string | null;
+      regionHint?: string | null;
     },
     now: Date = new Date()
   ): Promise<PayPerFileJobDetail> {
@@ -1982,11 +2113,16 @@ export class SaasStore {
 
       if (!input.columns.length || !input.rows.length) {
         throw new SaasEnforcementError(
-          'The uploaded file does not contain readable tabular rows. Please upload a valid CSV or Excel spreadsheet.',
+          'The uploaded file does not contain readable tabular rows. Please upload a valid PDF, CSV, or Excel spreadsheet.',
           400,
           'EMPTY_SPREADSHEET'
         );
       }
+
+      const resolvedOffer = this.resolveSpecialOfferRegion({
+        trustedCountryCode: input.trustedCountryCode,
+        regionHint: input.regionHint,
+      });
 
       const nowIso = now.toISOString();
       const job: StoredPayPerFileJob = {
@@ -1996,7 +2132,8 @@ export class SaasStore {
         fileName: input.fileName.slice(0, 200),
         fileType: input.fileType,
         fileSize: Math.max(0, Math.floor(input.fileSize)),
-        priceUsd: PAY_PER_FILE_PRICE_USD,
+        priceUsd: resolvedOffer.priceUsd,
+        region: resolvedOffer.region,
         currency: 'USD',
         paymentStatus: 'unpaid',
         processingStatus: 'locked',
@@ -2080,24 +2217,30 @@ export class SaasStore {
   }
 
   /**
-   * Creates a one-time $5 USD Stripe Checkout Session strictly bound to one user + one file job.
+   * Creates a one-time Stripe Checkout Session strictly bound to one user + one file job
+   * ($6 India Special Offer / $15 Other Countries — only 1 file access).
    * Never recurring; never auto-charges; never fakes payment when Stripe secrets are missing.
    */
   async createPayPerFileCheckoutSession(
     authUser: { uid: string; email?: string; displayName?: string; emailVerified?: boolean },
-    params: { jobId: string; appBaseUrl: string }
-  ): Promise<{ checkoutUrl: string; sessionId: string; jobId: string }> {
+    params: {
+      jobId: string;
+      appBaseUrl: string;
+      trustedCountryCode?: string | null;
+      regionHint?: string | null;
+    }
+  ): Promise<{ checkoutUrl: string; sessionId: string; jobId: string; priceUsd: number; region: SpecialOfferRegion }> {
     const stripeSecretKey = process.env.STRIPE_SECRET_KEY?.trim();
     const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
     if (!stripeSecretKey || !webhookSecret) {
       throw new SaasEnforcementError(
-        'Stripe payment gateway is not configured yet. Please add STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in server environment secrets so $5 one-time payments can be securely verified via Stripe Checkout and webhooks.',
+        'Stripe payment gateway is not configured yet. Please add STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in server environment secrets so one-time per-file payments can be securely verified via Stripe Checkout and webhooks.',
         503,
         'PAYMENT_PROVIDER_NOT_CONFIGURED'
       );
     }
 
-    const { user, job } = await this.withLock(() => {
+    const { user, job, effectivePriceUsd, effectiveRegion } = await this.withLock(() => {
       const u = this.ensureUserRecordInternal(authUser);
       if (u.suspended) {
         throw new SaasEnforcementError(
@@ -2124,7 +2267,22 @@ export class SaasStore {
           'JOB_ALREADY_PAID'
         );
       }
-      return { user: u, job: j };
+
+      const resolvedAtCheckout = this.resolveSpecialOfferRegion({
+        trustedCountryCode: params.trustedCountryCode,
+        regionHint: params.regionHint ?? j.region ?? 'GLOBAL',
+      });
+      const priceUsd = params.trustedCountryCode
+        ? resolvedAtCheckout.priceUsd
+        : (j.priceUsd || resolvedAtCheckout.priceUsd);
+      const region: SpecialOfferRegion = params.trustedCountryCode
+        ? resolvedAtCheckout.region
+        : (j.region || resolvedAtCheckout.region);
+      j.priceUsd = priceUsd;
+      j.region = region;
+      this.persistToDisk();
+
+      return { user: u, job: j, effectivePriceUsd: priceUsd, effectiveRegion: region };
     });
 
     const baseUrl = params.appBaseUrl.replace(/\/+$/, '');
@@ -2146,19 +2304,24 @@ export class SaasStore {
     form.set('metadata[paymentType]', 'pay_per_file');
     form.set('metadata[jobId]', job.id);
     form.set('metadata[planId]', 'day_pass');
+    form.set('metadata[offerRegion]', effectiveRegion);
+    form.set('metadata[expectedPriceUsd]', String(effectivePriceUsd));
     form.set('payment_intent_data[metadata][uid]', user.uid);
     form.set('payment_intent_data[metadata][paymentType]', 'pay_per_file');
     form.set('payment_intent_data[metadata][jobId]', job.id);
+    form.set('payment_intent_data[metadata][offerRegion]', effectiveRegion);
 
     form.set('line_items[0][price_data][currency]', 'usd');
-    form.set('line_items[0][price_data][unit_amount]', String(PAY_PER_FILE_PRICE_USD * 100));
+    form.set('line_items[0][price_data][unit_amount]', String(effectivePriceUsd * 100));
     form.set(
       'line_items[0][price_data][product_data][name]',
-      `DataClean AI — One-Time File Processing ($${PAY_PER_FILE_PRICE_USD})`
+      effectiveRegion === 'IN'
+        ? `DataClean AI — India Special Offer One-Time File ($${effectivePriceUsd}, Original $${PAY_PER_FILE_INDIA_ORIGINAL_PRICE_USD})`
+        : `DataClean AI — One-Time Single File Processing ($${effectivePriceUsd})`
     );
     form.set(
       'line_items[0][price_data][product_data][description]',
-      `Pay once, process one file (${job.fileName.slice(0, 80)}). No recurring charges.`
+      `Pay once, process 1 file only (${job.fileName.slice(0, 80)}). CSV, Excel & PDF download supported.`
     );
     form.set('line_items[0][quantity]', '1');
 
@@ -2179,7 +2342,7 @@ export class SaasStore {
 
     if (!response.ok || !payload.id || !payload.url) {
       throw new SaasEnforcementError(
-        payload.error?.message || 'Unable to start $5 Stripe Checkout session.',
+        payload.error?.message || `Unable to start $${effectivePriceUsd} Stripe Checkout session.`,
         502,
         'PAYMENT_PROVIDER_ERROR'
       );
@@ -2198,8 +2361,8 @@ export class SaasStore {
         uid: user.uid,
         email: user.email,
         planId: 'day_pass',
-        planName: 'Pay Per File ($5/file)',
-        amountUsd: PAY_PER_FILE_PRICE_USD,
+        planName: `Pay Per File ($${effectivePriceUsd}/file)`,
+        amountUsd: effectivePriceUsd,
         currency: 'USD',
         status: 'pending',
         eventType: 'checkout.session.created',
@@ -2215,11 +2378,17 @@ export class SaasStore {
       this.persistToDisk();
     });
 
-    return { checkoutUrl: payload.url, sessionId: payload.id, jobId: job.id };
+    return {
+      checkoutUrl: payload.url,
+      sessionId: payload.id,
+      jobId: job.id,
+      priceUsd: effectivePriceUsd,
+      region: effectiveRegion,
+    };
   }
 
   /**
-   * Server-side verification of a $5 Pay-Per-File Checkout session.
+   * Server-side verification of a Pay-Per-File Checkout session.
    * NEVER trusts frontend query parameters alone — checks persisted webhook state
    * or queries Stripe API directly using the server's STRIPE_SECRET_KEY.
    */
@@ -2267,11 +2436,12 @@ export class SaasStore {
     const metaUid = session.metadata?.uid;
     const metaJobId = session.metadata?.jobId;
     const metaType = session.metadata?.paymentType;
+    const expectedPriceUsd = storedJob.priceUsd || PAY_PER_FILE_INDIA_PRICE_USD;
 
     if (
       session.mode === 'payment' &&
       session.payment_status === 'paid' &&
-      (session.amount_total ?? 0) >= PAY_PER_FILE_PRICE_USD * 100 &&
+      (session.amount_total ?? 0) >= expectedPriceUsd * 100 &&
       metaType === 'pay_per_file' &&
       metaUid === authUser.uid &&
       metaJobId === jobId
@@ -2284,7 +2454,7 @@ export class SaasStore {
             object: {
               id: session.id || storedJob.stripeSessionId,
               payment_status: 'paid',
-              amount_total: session.amount_total ?? PAY_PER_FILE_PRICE_USD * 100,
+              amount_total: session.amount_total ?? expectedPriceUsd * 100,
               currency: session.currency || 'usd',
               payment_intent: session.payment_intent || '',
               metadata: {
@@ -2292,6 +2462,7 @@ export class SaasStore {
                 jobId,
                 paymentType: 'pay_per_file',
                 planId: 'day_pass',
+                offerRegion: storedJob.region || 'GLOBAL',
               },
             },
           },
@@ -2312,6 +2483,7 @@ export class SaasStore {
                 jobId,
                 paymentType: 'pay_per_file',
                 planId: 'day_pass',
+                offerRegion: storedJob.region || 'GLOBAL',
               },
             },
           },
@@ -2360,7 +2532,7 @@ export class SaasStore {
       }
       if (job.paymentStatus !== 'paid') {
         throw new SaasEnforcementError(
-          'Payment verification is required ($5 USD one-time) before processing this file.',
+          `Payment verification is required ($${job.priceUsd} USD one-time) before processing this file.`,
           402,
           'PAYMENT_REQUIRED'
         );
@@ -2381,7 +2553,7 @@ export class SaasStore {
       }
       if (job.processingStatus !== 'unlocked' || job.creditConsumed) {
         throw new SaasEnforcementError(
-          'This one-time payment credit has already been used. Pay $5 again to process a new file.',
+          `This one-time payment credit has already been used. Pay $${job.priceUsd} again to process a new file.`,
           402,
           'PAYMENT_CREDIT_CONSUMED'
         );
@@ -2498,6 +2670,12 @@ export class SaasStore {
     jobId: string
   ): Promise<{
     fileName: string;
+    fileType: 'csv' | 'xlsx' | 'pdf';
+    cleaningSummary: string;
+    analysisInsights: string[];
+    qualityScoreBefore: number;
+    qualityScoreAfter: number;
+    stats: StoredPayPerFileJob['stats'];
     cleanedColumns: string[];
     cleanedRows: Record<string, string>[];
   }> {
@@ -2515,7 +2693,7 @@ export class SaasStore {
       }
       if (job.paymentStatus !== 'paid') {
         throw new SaasEnforcementError(
-          'Download locked. Complete the $5 one-time payment first.',
+          `Download locked. Complete the $${job.priceUsd} one-time payment first.`,
           402,
           'PAYMENT_REQUIRED'
         );
@@ -2529,6 +2707,12 @@ export class SaasStore {
       }
       return {
         fileName: job.fileName,
+        fileType: job.fileType,
+        cleaningSummary: job.cleaningSummary,
+        analysisInsights: [...job.analysisInsights],
+        qualityScoreBefore: job.qualityScoreBefore,
+        qualityScoreAfter: job.qualityScoreAfter,
+        stats: { ...job.stats },
         cleanedColumns: [...job.cleanedColumns],
         cleanedRows: job.cleanedRows.map((r) => ({ ...r })),
       };
@@ -2574,7 +2758,7 @@ export class SaasStore {
       }
       if (isDayPassPlan(user.planId)) {
         throw new SaasEnforcementError(
-          'Your $5 Day Pass is a one-time per-day purchase and does not auto-renew. It will end automatically after 24 hours.',
+          'Your Pay Per File pass is a one-time single-file purchase and does not auto-renew. It will end automatically after 24 hours.',
           400,
           'DAY_PASS_NON_RECURRING'
         );
@@ -2691,7 +2875,15 @@ export class SaasStore {
         (u) => isPaidPlan(u.planId) && u.subscriptionStatus === 'active'
       ).length;
 
-      // Recurring subscription MRR (Small, Medium, Long, Very Long)
+      const getRecurringUserRevenueUsd = (u: StoredUser): number => {
+        const sub = this.db.subscriptions[u.uid];
+        if (sub && sub.planId === u.planId && sub.status === 'active' && Number.isFinite(sub.monthlyPriceUsd)) {
+          return safeNum(sub.monthlyPriceUsd);
+        }
+        return safeNum(this.db.plans[u.planId]?.monthlyPriceUsd);
+      };
+
+      // Recurring subscription MRR (Small, Medium, Long, Very Long) + active regional offers
       const recurringMonthlyRevenueUsd = users
         .filter(
           (u) =>
@@ -2699,9 +2891,9 @@ export class SaasStore {
             !isDayPassPlan(u.planId) &&
             u.subscriptionStatus === 'active'
         )
-        .reduce((sum, u) => sum + safeNum(this.db.plans[u.planId]?.monthlyPriceUsd), 0);
+        .reduce((sum, u) => sum + getRecurringUserRevenueUsd(u), 0);
 
-      // Verified one-time $5 Pay-Per-File / Day Pass payments in the current calendar month
+      // Verified one-time Pay-Per-File / Day Pass payments ($6 IN / $15 Global) in the current calendar month
       const currentMonthDayPassPayments = this.db.payments.filter((p) => {
         if (p.status !== 'succeeded' || p.planId !== 'day_pass') return false;
         const createdMs = Date.parse(p.createdAt);
@@ -2745,13 +2937,14 @@ export class SaasStore {
       const planCostBreakdown: AdminPlanCostSummary[] = PLAN_ORDER.map((planId) => {
         const plan = this.db.plans[planId] || fallbackPlans[planId];
         const planUsers = users.filter((u) => u.planId === planId);
-        const activeCount = planUsers.filter((u) => u.subscriptionStatus === 'active').length;
+        const activePlanUsers = planUsers.filter((u) => u.subscriptionStatus === 'active');
+        const activeCount = activePlanUsers.length;
         const planRev = Number(
           (
             isDayPassPlan(planId)
               ? totalDayPassRevenueUsd
               : isPaidPlan(planId)
-                ? activeCount * safeNum(plan.monthlyPriceUsd)
+                ? activePlanUsers.reduce((sum, u) => sum + getRecurringUserRevenueUsd(u), 0)
                 : 0
           ).toFixed(2)
         );

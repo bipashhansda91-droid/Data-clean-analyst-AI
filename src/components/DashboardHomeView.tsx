@@ -31,10 +31,11 @@ import {
   type WorkflowKind,
 } from '../utils/workflowTypes';
 import {
-  PAY_PER_FILE_PRICE_USD,
+  getPayPerFileOfferForRegion,
   type PayPerFileJobSummary,
   type UserBillingSnapshot,
 } from '../shared/saasPlans';
+import { detectBrowserRegionHint } from '../services/saasService';
 import type { DataProject, UserProfile } from '../types';
 
 export interface OverviewChartPoint {
@@ -63,7 +64,7 @@ interface DashboardHomeViewProps {
   payPerFileJobs: PayPerFileJobSummary[];
   onRefreshBilling: () => void;
   onOpenPayPerFile: (jobId?: string) => void;
-  onDownloadPayPerFile: (jobId: string, format: 'csv' | 'xlsx', fileName: string) => Promise<void>;
+  onDownloadPayPerFile: (jobId: string, format: 'csv' | 'xlsx' | 'pdf', fileName: string) => Promise<void>;
   onOpenStartProject: (workflow: WorkflowKind) => void;
   onOpenClearData: () => void;
   onOpenSandbox: () => void;
@@ -121,11 +122,20 @@ export function DashboardHomeView({
   const recentProjects = projects.slice(0, 5);
   const latestPayPerFileJob = payPerFileJobs[0] || null;
   const recentPayments = (billing?.recentPayments || []).slice(0, 4);
+  const payPerFileOffer =
+    billing?.payPerFileOffer ?? getPayPerFileOfferForRegion(detectBrowserRegionHint());
+  const ppfPriceUsd = payPerFileOffer.priceUsd;
+  const isIndiaOffer =
+    payPerFileOffer.region === 'IN' && payPerFileOffer.originalPriceUsd !== null;
 
   const handleQuickDownload = async (job: PayPerFileJobSummary) => {
     setDownloadingJobId(job.id);
     try {
-      await onDownloadPayPerFile(job.id, 'csv', job.fileName);
+      await onDownloadPayPerFile(
+        job.id,
+        job.fileType === 'pdf' ? 'pdf' : 'csv',
+        job.fileName
+      );
     } finally {
       setDownloadingJobId(null);
     }
@@ -176,7 +186,7 @@ export function DashboardHomeView({
             className="min-h-[40px] px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <CreditCard className="w-4 h-4" />
-            <span>Pay ${PAY_PER_FILE_PRICE_USD} &amp; Process One File</span>
+            <span>Pay ${ppfPriceUsd} &amp; Process One File</span>
           </button>
           <button
             type="button"
@@ -287,23 +297,29 @@ export function DashboardHomeView({
         </div>
       </section>
 
-      {/* $5 One-Time Payment Per File Status & Payment History Panel */}
+      {/* Single-File Pay-Per-File Status & Payment History Panel */}
       <section
-        aria-label="$5 One-Time Per File Processing"
+        aria-label="Single-File One-Time Per File Processing"
         className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
       >
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-100">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold text-slate-900">
-                $5 One-Time Per File Processing
+                ${ppfPriceUsd} One-Time Per File Processing
               </h2>
-              <span className="text-[11px] font-bold font-mono px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
-                ${PAY_PER_FILE_PRICE_USD} per file
-              </span>
+              {isIndiaOffer ? (
+                <span className="text-[11px] font-bold font-mono px-2 py-0.5 rounded-md bg-amber-100 text-amber-950 border border-amber-300">
+                  SPECIAL OFFER · Original ${payPerFileOffer.originalPriceUsd} → ${ppfPriceUsd}
+                </span>
+              ) : (
+                <span className="text-[11px] font-bold font-mono px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  ${ppfPriceUsd} per file · 1 File Access
+                </span>
+              )}
             </div>
             <p className="mt-1 text-xs text-slate-600">
-              Pay once, process one file. Pay again for your next file.
+              Pay once, process one file (PDF, CSV &amp; Excel upload/download). Pay again for your next file.
             </p>
           </div>
 
@@ -314,7 +330,7 @@ export function DashboardHomeView({
               className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <CreditCard className="w-3.5 h-3.5" />
-              <span>Pay ${PAY_PER_FILE_PRICE_USD} &amp; Process One File</span>
+              <span>Pay ${ppfPriceUsd} &amp; Process One File</span>
             </button>
             {latestPayPerFileJob &&
               latestPayPerFileJob.paymentStatus === 'paid' &&
@@ -364,9 +380,9 @@ export function DashboardHomeView({
                   <div className="mt-1.5 flex flex-wrap items-center gap-2">
                     <span className="text-[11px] text-slate-500">Payment Status:</span>
                     <span
-                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${getPaymentStatusMeta(latestPayPerFileJob.paymentStatus).className}`}
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${getPaymentStatusMeta(latestPayPerFileJob.paymentStatus, latestPayPerFileJob.priceUsd).className}`}
                     >
-                      {getPaymentStatusMeta(latestPayPerFileJob.paymentStatus).label}
+                      {getPaymentStatusMeta(latestPayPerFileJob.paymentStatus, latestPayPerFileJob.priceUsd).label}
                     </span>
                     <span className="text-[11px] text-slate-500">File Processing Status:</span>
                     <span
@@ -381,14 +397,16 @@ export function DashboardHomeView({
                   onClick={() => onOpenPayPerFile(latestPayPerFileJob.id)}
                   className="min-h-[34px] px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center"
                 >
-                  {latestPayPerFileJob.paymentStatus !== 'paid' ? 'Complete $5 Payment' : 'Open File'}
+                  {latestPayPerFileJob.paymentStatus !== 'paid'
+                    ? `Complete $${latestPayPerFileJob.priceUsd} Payment`
+                    : 'Open File'}
                 </button>
               </div>
             ) : (
               <div className="text-xs text-slate-500 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <span>
                   Payment Status: <strong className="text-slate-700">Ready</strong> · File Processing Status:{' '}
-                  <strong className="text-slate-700">Upload a CSV or Excel file to begin</strong>
+                  <strong className="text-slate-700">Upload a PDF, CSV or Excel file to begin</strong>
                 </span>
                 <button
                   type="button"
@@ -415,7 +433,7 @@ export function DashboardHomeView({
             </div>
             {recentPayments.length === 0 ? (
               <p className="text-xs text-slate-500">
-                No verified payments yet. Completed $5 per-file payments appear here immediately after webhook verification.
+                No verified payments yet. Completed ${ppfPriceUsd} per-file payments appear here immediately after webhook verification.
               </p>
             ) : (
               <ul className="divide-y divide-slate-200/70 text-xs">

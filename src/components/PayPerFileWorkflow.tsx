@@ -21,7 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
-  PAY_PER_FILE_PRICE_USD,
+  getPayPerFileOfferForRegion,
   type PayPerFileJobDetail,
   type PayPerFileJobSummary,
   type PayPerFilePaymentStatus,
@@ -30,6 +30,7 @@ import {
 } from '../shared/saasPlans';
 import {
   createPayPerFileCheckout,
+  detectBrowserRegionHint,
   downloadPayPerFileResult,
   fetchPayPerFileJobDetail,
   processPayPerFileJob,
@@ -74,14 +75,18 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function getPaymentStatusMeta(status: PayPerFilePaymentStatus): {
+export function getPaymentStatusMeta(
+  status: PayPerFilePaymentStatus,
+  priceUsd?: number
+): {
   label: string;
   className: string;
 } {
+  const priceTag = typeof priceUsd === 'number' && priceUsd > 0 ? `$${priceUsd} ` : '';
   switch (status) {
     case 'paid':
       return {
-        label: 'Paid ($5 Verified)',
+        label: priceTag ? `Paid (${priceTag.trim()} Verified)` : 'Paid (Verified)',
         className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
       };
     case 'pending':
@@ -97,7 +102,7 @@ export function getPaymentStatusMeta(status: PayPerFilePaymentStatus): {
     case 'unpaid':
     default:
       return {
-        label: 'Awaiting $5 Payment',
+        label: `Awaiting ${priceTag}Payment`,
         className: 'bg-slate-100 text-slate-700 border-slate-200',
       };
   }
@@ -159,7 +164,7 @@ export function PayPerFileWorkflow({
   const [startingCheckout, setStartingCheckout] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [processing, setProcessing] = useState(false);
-  const [downloadingFormat, setDownloadingFormat] = useState<'csv' | 'xlsx' | null>(null);
+  const [downloadingFormat, setDownloadingFormat] = useState<'csv' | 'xlsx' | 'pdf' | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [previewTab, setPreviewTab] = useState<'cleaned' | 'original' | 'changes'>('cleaned');
   const [historyTab, setHistoryTab] = useState<'jobs' | 'payments' | 'projects'>('jobs');
@@ -168,6 +173,13 @@ export function PayPerFileWorkflow({
     title: string;
     message: string;
   } | null>(null);
+
+  const regionalOffer =
+    billing?.payPerFileOffer ?? getPayPerFileOfferForRegion(detectBrowserRegionHint());
+  const displayPriceUsd = activeJob?.priceUsd ?? regionalOffer.priceUsd;
+  const effectiveRegion = activeJob?.region ?? regionalOffer.region;
+  const showIndiaSpecialOffer =
+    effectiveRegion === 'IN' && regionalOffer.originalPriceUsd !== null;
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const autoVerifyTriggeredRef = useRef<string | null>(null);
@@ -244,7 +256,7 @@ export function PayPerFileWorkflow({
       setFeedback({
         type: 'info',
         title: 'Verifying Payment on Server',
-        message: 'Confirming your $5 one-time payment directly with Stripe before unlocking this file...',
+        message: 'Confirming your one-time payment directly with Stripe before unlocking this file...',
       });
       try {
         const res = await verifyPayPerFilePayment(autoVerifyJobId);
@@ -256,7 +268,7 @@ export function PayPerFileWorkflow({
           setFeedback({
             type: 'success',
             title: 'Payment Verified — Starting AI Cleaning',
-            message: 'Your $5 one-time payment is verified. Running AI data cleaning and analysis now...',
+            message: `Your $${res.job.priceUsd} one-time payment is verified. Running AI data cleaning and analysis now...`,
           });
           onConsumedAutoVerify?.();
           await runProcessingForJob(res.job.id);
@@ -268,14 +280,13 @@ export function PayPerFileWorkflow({
           setFeedback({
             type: 'success',
             title: 'Processed File Ready',
-            message: 'Your $5 payment was verified and this file is already cleaned and ready for download.',
+            message: `Your $${res.job.priceUsd} payment was verified and this file is already cleaned and ready for download.`,
           });
         } else if (res.job.paymentStatus === 'failed') {
           setFeedback({
             type: 'error',
             title: 'Payment Not Completed',
-            message:
-              'Your payment did not succeed or expired. File processing remains locked until a $5 payment is verified.',
+            message: `Your payment did not succeed or expired. File processing remains locked until a $${res.job.priceUsd} payment is verified.`,
           });
         } else {
           setFeedback({
@@ -307,11 +318,16 @@ export function PayPerFileWorkflow({
     if (!file) return;
     setFeedback(null);
     const lowerName = file.name.toLowerCase();
-    if (!lowerName.endsWith('.csv') && !lowerName.endsWith('.xlsx') && !lowerName.endsWith('.xls')) {
+    if (
+      !lowerName.endsWith('.csv') &&
+      !lowerName.endsWith('.xlsx') &&
+      !lowerName.endsWith('.xls') &&
+      !lowerName.endsWith('.pdf')
+    ) {
       setFeedback({
         type: 'error',
         title: 'Unsupported File Format',
-        message: 'Please upload a CSV (.csv) or Excel (.xlsx / .xls) spreadsheet.',
+        message: 'Please upload a PDF (.pdf), CSV (.csv), or Excel (.xlsx / .xls) file.',
       });
       return;
     }
@@ -324,8 +340,8 @@ export function PayPerFileWorkflow({
       setPreviewTab('original');
       setFeedback({
         type: 'info',
-        title: 'File Uploaded — Complete $5 One-Time Payment',
-        message: `"${res.job.fileName}" (${res.job.originalRowCount.toLocaleString()} rows × ${res.job.originalColumnCount} columns) is ready. Complete the $5 one-time payment to unlock AI cleaning and download.`,
+        title: `File Uploaded — Complete $${res.job.priceUsd} One-Time Payment`,
+        message: `"${res.job.fileName}" (${res.job.originalRowCount.toLocaleString()} rows × ${res.job.originalColumnCount} columns) is ready. Complete the $${res.job.priceUsd} one-time payment to unlock AI cleaning and download (only 1 file access).`,
       });
       await onJobsChanged();
     } catch (err) {
@@ -359,7 +375,9 @@ export function PayPerFileWorkflow({
       });
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : 'Unable to start $5 one-time checkout right now.';
+        err instanceof Error
+          ? err.message
+          : `Unable to start $${displayPriceUsd} one-time checkout right now.`;
       setFeedback({
         type: msg.toLowerCase().includes('stripe') ? 'info' : 'error',
         title: msg.toLowerCase().includes('stripe')
@@ -387,14 +405,13 @@ export function PayPerFileWorkflow({
         setFeedback({
           type: 'success',
           title: 'Payment Verified',
-          message: 'Your $5 one-time payment is confirmed on the server.',
+          message: `Your $${res.job.priceUsd} one-time payment is confirmed on the server.`,
         });
       } else {
         setFeedback({
           type: 'info',
           title: 'Payment Not Yet Confirmed',
-          message:
-            'No completed $5 payment has been verified for this file yet. Complete Stripe Checkout to unlock processing.',
+          message: `No completed $${res.job.priceUsd} payment has been verified for this file yet. Complete Stripe Checkout to unlock processing.`,
         });
       }
     } catch (err) {
@@ -408,7 +425,7 @@ export function PayPerFileWorkflow({
     }
   };
 
-  const handleDownload = async (jobId: string, format: 'csv' | 'xlsx', fileName: string) => {
+  const handleDownload = async (jobId: string, format: 'csv' | 'xlsx' | 'pdf', fileName: string) => {
     setDownloadingFormat(format);
     setFeedback(null);
     try {
@@ -470,20 +487,30 @@ export function PayPerFileWorkflow({
             </button>
             <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-                Pay $5 &amp; Process One File
+                Pay ${displayPriceUsd} &amp; Process One File
               </h1>
-              <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono">
-                ${PAY_PER_FILE_PRICE_USD} per file
-              </span>
+              {showIndiaSpecialOffer ? (
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-lg bg-amber-100 text-amber-950 border border-amber-300 font-mono">
+                  <span>SPECIAL OFFER</span>
+                  <span className="line-through opacity-60">${regionalOffer.originalPriceUsd}</span>
+                  <span>→ ${displayPriceUsd}</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono">
+                  ${displayPriceUsd} per file
+                </span>
+              )}
               <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200">
-                One-Time Payment · Never Auto-Renews
+                Only 1 File Access · Never Auto-Renews
               </span>
             </div>
             <p className="text-sm font-medium text-slate-700">
-              Pay once, process one file. Pay again for your next file.
+              {showIndiaSpecialOffer
+                ? 'Limited Time India Special Offer — Original Price: $20 · Offer Price: $6 · Only 1 file access.'
+                : 'Pay once, process one file. Pay again for your next file.'}
             </p>
             <p className="text-xs text-slate-500 max-w-2xl">
-              Upload one CSV or Excel file, complete a single server-verified $5 USD payment, let AI clean and analyze your spreadsheet, preview original vs. cleaned rows, and download the finished file.
+              Upload one PDF, CSV, or Excel file, complete a single server-verified ${displayPriceUsd} USD payment, let AI clean and analyze your data, preview original vs. cleaned rows, and download as PDF, CSV, or Excel.
             </p>
           </div>
 
@@ -498,7 +525,7 @@ export function PayPerFileWorkflow({
                 className="min-h-[40px] px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                <span>Upload Another File ($5)</span>
+                <span>Upload Another File (${regionalOffer.priceUsd})</span>
               </button>
             )}
           </div>
@@ -507,10 +534,10 @@ export function PayPerFileWorkflow({
         {/* 4-Step Workflow Progress Bar */}
         <div className="mt-5 pt-5 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-3">
           {[
-            { num: 1, title: 'Upload File', desc: 'CSV or Excel' },
-            { num: 2, title: 'Pay $5 Once', desc: 'Server-verified' },
-            { num: 3, title: 'AI Clean & Analyze', desc: '1 file unlocked' },
-            { num: 4, title: 'Preview & Download', desc: 'CSV & Excel' },
+            { num: 1, title: 'Upload File', desc: 'PDF, CSV or Excel' },
+            { num: 2, title: `Pay $${displayPriceUsd} Once`, desc: 'Server-verified' },
+            { num: 3, title: 'AI Clean & Analyze', desc: 'Only 1 file access' },
+            { num: 4, title: 'Preview & Download', desc: 'PDF, CSV & Excel' },
           ].map((step) => {
             const done = currentStep > step.num || (step.num === 4 && currentStep === 4);
             const active = currentStep === step.num;
@@ -557,7 +584,7 @@ export function PayPerFileWorkflow({
             <div>
               <p className="font-semibold">Stripe Payment Gateway Keys Not Configured Yet</p>
               <p className="text-xs text-amber-900 mt-0.5 leading-relaxed">
-                You can upload a CSV or Excel file to stage a $5 job now, but live checkout requires{' '}
+                You can upload a PDF, CSV, or Excel file to stage a ${regionalOffer.priceUsd} job now, but live checkout requires{' '}
                 <code className="font-mono bg-amber-100 px-1 rounded">STRIPE_SECRET_KEY</code> and{' '}
                 <code className="font-mono bg-amber-100 px-1 rounded">STRIPE_WEBHOOK_SECRET</code> in
                 server environment secrets. For your security, files are never unlocked without verified server payment confirmation.
@@ -569,7 +596,7 @@ export function PayPerFileWorkflow({
               type="button"
               onClick={() =>
                 onContactSupport(
-                  'Please help configure STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET for $5 One-Time Per File payments.'
+                  `Please help configure STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET for $${regionalOffer.priceUsd} One-Time Per File payments.`
                 )
               }
               className="min-h-[36px] px-3.5 py-1.5 text-xs font-semibold text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center"
@@ -649,18 +676,22 @@ export function PayPerFileWorkflow({
                 )}
               </div>
               <h2 className="mt-4 text-lg font-bold text-slate-900">
-                Upload One CSV or Excel File
+                Upload One PDF, CSV or Excel File
               </h2>
               <p className="mt-1.5 text-xs sm:text-sm text-slate-600">
-                Drag &amp; drop a <span className="font-mono font-semibold">.csv</span> or{' '}
+                Drag &amp; drop a <span className="font-mono font-semibold">.pdf</span>,{' '}
+                <span className="font-mono font-semibold">.csv</span>, or{' '}
                 <span className="font-mono font-semibold">.xlsx</span> file (max 10 MB) to start a{' '}
-                <strong>$5 one-time file-processing job</strong>.
+                <strong>
+                  ${regionalOffer.priceUsd} one-time single-file job
+                  {showIndiaSpecialOffer ? ` (Special Offer, Original $${regionalOffer.originalPriceUsd})` : ''}
+                </strong>.
               </p>
 
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".csv,.xlsx,.xls"
+                accept=".pdf,.csv,.xlsx,.xls"
                 className="hidden"
                 onChange={(e) => void handleFileSelected(e.target.files?.[0])}
               />
@@ -680,7 +711,7 @@ export function PayPerFileWorkflow({
                   ) : (
                     <>
                       <FileSpreadsheet className="w-4 h-4" />
-                      <span>Select CSV / Excel File</span>
+                      <span>Select PDF / CSV / Excel File</span>
                     </>
                   )}
                 </button>
@@ -690,13 +721,13 @@ export function PayPerFileWorkflow({
                 <div className="flex items-start gap-2">
                   <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                   <span>
-                    <strong className="text-slate-900">$5 per file</strong> — one-time charge, zero subscription.
+                    <strong className="text-slate-900">${regionalOffer.priceUsd} per file</strong> — only 1 file access, zero subscription.
                   </span>
                 </div>
                 <div className="flex items-start gap-2">
                   <Sparkles className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
                   <span>
-                    <strong className="text-slate-900">AI clean &amp; analyze</strong> — deduplication, formatting, insights.
+                    <strong className="text-slate-900">PDF upload &amp; download</strong> — plus CSV and Excel cleaning.
                   </span>
                 </div>
                 <div className="flex items-start gap-2">
@@ -736,9 +767,9 @@ export function PayPerFileWorkflow({
 
                   <div className="flex flex-wrap items-center gap-2">
                     <span
-                      className={`text-xs font-semibold px-2.5 py-1 rounded-lg border ${getPaymentStatusMeta(activeJob.paymentStatus).className}`}
+                      className={`text-xs font-semibold px-2.5 py-1 rounded-lg border ${getPaymentStatusMeta(activeJob.paymentStatus, activeJob.priceUsd).className}`}
                     >
-                      {getPaymentStatusMeta(activeJob.paymentStatus).label}
+                      {getPaymentStatusMeta(activeJob.paymentStatus, activeJob.priceUsd).label}
                     </span>
                     <span
                       className={`text-xs font-semibold px-2.5 py-1 rounded-lg border ${getProcessingStatusMeta(activeJob.processingStatus).className}`}
@@ -801,21 +832,28 @@ export function PayPerFileWorkflow({
               </div>
             </div>
 
-            {/* Right Action Panel: Pay $5 OR Run AI Clean OR Download */}
+            {/* Right Action Panel: Pay OR Run AI Clean OR Download */}
             <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 flex flex-col justify-between space-y-4">
               {activeJob.paymentStatus !== 'paid' ? (
                 <>
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-                        One-Time File Checkout
+                        {showIndiaSpecialOffer ? 'India Special Offer Checkout' : 'One-Time File Checkout'}
                       </span>
-                      <span className="text-2xl font-extrabold font-mono text-slate-900">
-                        ${PAY_PER_FILE_PRICE_USD}{' '}
-                        <span className="text-xs font-sans font-medium text-slate-500">
-                          / file
+                      <div className="flex items-baseline gap-1.5">
+                        {showIndiaSpecialOffer && regionalOffer.originalPriceUsd && (
+                          <span className="text-sm font-bold font-mono line-through text-slate-400">
+                            ${regionalOffer.originalPriceUsd}
+                          </span>
+                        )}
+                        <span className="text-2xl font-extrabold font-mono text-slate-900">
+                          ${activeJob.priceUsd}{' '}
+                          <span className="text-xs font-sans font-medium text-slate-500">
+                            / 1 file
+                          </span>
                         </span>
-                      </span>
+                      </div>
                     </div>
                     <p className="text-xs font-semibold text-slate-800">
                       Pay once, process one file. Pay again for your next file.
@@ -823,7 +861,7 @@ export function PayPerFileWorkflow({
                     <ul className="space-y-1.5 text-xs text-slate-600 pt-1">
                       <li className="flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        Unlocks AI cleaning &amp; analysis for this exact file
+                        Unlocks AI cleaning &amp; analysis for only this 1 file
                       </li>
                       <li className="flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
@@ -831,7 +869,7 @@ export function PayPerFileWorkflow({
                       </li>
                       <li className="flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        Download cleaned CSV &amp; Excel (.xlsx) immediately after
+                        Download cleaned PDF, CSV &amp; Excel (.xlsx) immediately after
                       </li>
                     </ul>
                   </div>
@@ -846,12 +884,12 @@ export function PayPerFileWorkflow({
                       {startingCheckout ? (
                         <>
                           <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Opening Secure $5 Checkout...</span>
+                          <span>Opening Secure ${activeJob.priceUsd} Checkout...</span>
                         </>
                       ) : (
                         <>
                           <CreditCard className="w-4 h-4" />
-                          <span>Pay $5 &amp; Process One File</span>
+                          <span>Pay ${activeJob.priceUsd} &amp; Process One File</span>
                           <ExternalLink className="w-3.5 h-3.5" />
                         </>
                       )}
@@ -875,13 +913,13 @@ export function PayPerFileWorkflow({
                   <div className="space-y-2">
                     <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-700">
                       <CheckCircle2 className="w-4 h-4" />
-                      $5 Payment Verified
+                      ${activeJob.priceUsd} Payment Verified
                     </span>
                     <h3 className="text-base font-bold text-slate-900">
                       File Unlocked for AI Cleaning
                     </h3>
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      Your one-time $5 payment is confirmed on the server. Run AI cleaning and analysis to deduplicate rows, normalize dates/contacts, fix casing, flag missing values, and generate insights.
+                      Your one-time ${activeJob.priceUsd} payment is confirmed on the server. Run AI cleaning and analysis to deduplicate rows, normalize dates/contacts, fix casing, flag missing values, and generate insights.
                     </p>
                   </div>
 
@@ -924,12 +962,25 @@ export function PayPerFileWorkflow({
                   </div>
 
                   <div className="space-y-2">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        disabled={Boolean(downloadingFormat)}
+                        onClick={() => void handleDownload(activeJob.id, 'pdf', activeJob.fileName)}
+                        className="min-h-[42px] px-3 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        {downloadingFormat === 'pdf' ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Download className="w-4 h-4" />
+                        )}
+                        <span>Download PDF</span>
+                      </button>
                       <button
                         type="button"
                         disabled={Boolean(downloadingFormat)}
                         onClick={() => void handleDownload(activeJob.id, 'csv', activeJob.fileName)}
-                        className="min-h-[42px] px-3.5 py-2 text-xs sm:text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        className="min-h-[42px] px-3 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                       >
                         {downloadingFormat === 'csv' ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
@@ -942,7 +993,7 @@ export function PayPerFileWorkflow({
                         type="button"
                         disabled={Boolean(downloadingFormat)}
                         onClick={() => void handleDownload(activeJob.id, 'xlsx', activeJob.fileName)}
-                        className="min-h-[42px] px-3.5 py-2 text-xs sm:text-sm font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        className="min-h-[42px] px-3 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                       >
                         {downloadingFormat === 'xlsx' ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
@@ -960,7 +1011,7 @@ export function PayPerFileWorkflow({
                       }}
                       className="w-full min-h-[38px] px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl transition-colors cursor-pointer"
                     >
-                      Need another file cleaned? Upload &amp; Pay $5
+                      Need another file cleaned? Upload &amp; Pay ${regionalOffer.priceUsd}
                     </button>
                   </div>
                 </>
@@ -1132,7 +1183,7 @@ export function PayPerFileWorkflow({
               Your File Jobs, Payment History &amp; Project History
             </h2>
             <p className="text-xs text-slate-500">
-              Every $5 payment is linked to one file job. Select any completed file to preview or download again.
+              Every payment is linked to one file job. Select any completed file to preview or download again.
             </p>
           </div>
 
@@ -1146,7 +1197,7 @@ export function PayPerFileWorkflow({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              $5 File Jobs ({jobs.length})
+              Single-File Jobs ({jobs.length})
             </button>
             <button
               type="button"
@@ -1175,13 +1226,13 @@ export function PayPerFileWorkflow({
 
         {historyTab === 'jobs' && (
           jobsLoading ? (
-            <div className="p-8 text-center text-xs text-slate-500">Loading your $5 file jobs...</div>
+            <div className="p-8 text-center text-xs text-slate-500">Loading your single-file jobs...</div>
           ) : jobs.length === 0 ? (
             <div className="p-8 text-center text-xs sm:text-sm text-slate-500">
               <FileSpreadsheet className="w-7 h-7 text-slate-300 mx-auto mb-2" />
-              <p className="font-semibold text-slate-700">No $5 file jobs yet</p>
+              <p className="font-semibold text-slate-700">No single-file jobs yet</p>
               <p className="text-xs text-slate-500 mt-1">
-                Upload a CSV or Excel file above to create your first one-time $5 file job.
+                Upload a PDF, CSV, or Excel file above to create your first ${regionalOffer.priceUsd} one-time file job.
               </p>
             </div>
           ) : (
@@ -1209,14 +1260,14 @@ export function PayPerFileWorkflow({
                           {job.fileName}
                         </p>
                         <p className="text-[11px] text-slate-500 font-mono">
-                          {job.originalRowCount.toLocaleString()} rows · ${job.priceUsd} one-time
+                          {job.fileType.toUpperCase()} · {job.originalRowCount.toLocaleString()} rows · ${job.priceUsd} one-time
                         </p>
                       </td>
                       <td className="py-3 px-4">
                         <span
-                          className={`inline-flex items-center text-[11px] font-semibold px-2 py-0.5 rounded-md border ${getPaymentStatusMeta(job.paymentStatus).className}`}
+                          className={`inline-flex items-center text-[11px] font-semibold px-2 py-0.5 rounded-md border ${getPaymentStatusMeta(job.paymentStatus, job.priceUsd).className}`}
                         >
-                          {getPaymentStatusMeta(job.paymentStatus).label}
+                          {getPaymentStatusMeta(job.paymentStatus, job.priceUsd).label}
                         </span>
                       </td>
                       <td className="py-3 px-4">
@@ -1235,17 +1286,27 @@ export function PayPerFileWorkflow({
                           onClick={() => void loadJobDetail(job.id)}
                           className="min-h-[32px] px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg cursor-pointer"
                         >
-                          {job.paymentStatus !== 'paid' ? 'Pay $5' : 'Inspect'}
+                          {job.paymentStatus !== 'paid' ? `Pay $${job.priceUsd}` : 'Inspect'}
                         </button>
                         {job.paymentStatus === 'paid' && job.processingStatus === 'completed' && (
-                          <button
-                            type="button"
-                            onClick={() => void handleDownload(job.id, 'csv', job.fileName)}
-                            className="min-h-[32px] px-2.5 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>CSV</span>
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleDownload(job.id, 'pdf', job.fileName)}
+                              className="min-h-[32px] px-2.5 py-1 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>PDF</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDownload(job.id, 'csv', job.fileName)}
+                              className="min-h-[32px] px-2.5 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>CSV</span>
+                            </button>
+                          </>
                         )}
                       </td>
                     </tr>
@@ -1262,7 +1323,7 @@ export function PayPerFileWorkflow({
               <CreditCard className="w-7 h-7 text-slate-300 mx-auto mb-2" />
               <p className="font-semibold text-slate-700">No payment history yet</p>
               <p className="text-xs text-slate-500 mt-1">
-                Verified $5 per-file payments ({payPerFilePayments.length}) and plan charges appear here automatically.
+                Verified single-file payments ({payPerFilePayments.length}) and plan charges appear here automatically.
               </p>
             </div>
           ) : (
@@ -1329,7 +1390,7 @@ export function PayPerFileWorkflow({
               <FolderKanban className="w-7 h-7 text-slate-300 mx-auto mb-2" />
               <p className="font-semibold text-slate-700">No workspace projects yet</p>
               <p className="text-xs text-slate-500 mt-1">
-                Your saved Cloud Firestore workspace projects appear here alongside your $5 file jobs.
+                Your saved Cloud Firestore workspace projects appear here alongside your single-file jobs.
               </p>
             </div>
           ) : (

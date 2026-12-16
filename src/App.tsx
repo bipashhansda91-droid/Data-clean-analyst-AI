@@ -59,6 +59,7 @@ import {
   type PolicyPageType,
 } from './components/PolicyPagesView';
 import {
+  detectBrowserRegionHint,
   downloadPayPerFileResult,
   fetchPayPerFileJobs,
   fetchUserBillingSnapshot,
@@ -66,6 +67,7 @@ import {
 } from './services/saasService';
 import {
   DEFAULT_PUBLIC_PLANS,
+  getPayPerFileOfferForRegion,
   normalizePlanId,
   type PayPerFileJobSummary,
   type UserBillingSnapshot,
@@ -299,9 +301,10 @@ export default function App() {
           });
         }
       } else if (isNewUser) {
+        const welcomeOffer = getPayPerFileOfferForRegion(detectBrowserRegionHint());
         setToast({
           type: 'success',
-          text: 'Welcome to Data clean AI. Start with 1 free file, or buy a $5 Day Pass anytime.',
+          text: `Welcome to Data clean AI. Start with 1 free file, or process 1 file (PDF, CSV, Excel) anytime for $${welcomeOffer.priceUsd}.`,
         });
       }
     } catch (err) {
@@ -403,12 +406,12 @@ export default function App() {
         setAutoVerifyPayPerFileJobId(payPerFileJobId);
         setToast({
           type: 'success',
-          text: 'Payment received. Verifying your $5 one-time payment securely on the server before unlocking AI processing...',
+          text: 'Payment received. Verifying your one-time payment securely on the server before unlocking AI processing...',
         });
       } else {
         setToast({
           type: 'error',
-          text: 'Payment was canceled. File processing remains locked until a $5 one-time payment is verified.',
+          text: 'Payment was canceled. File processing remains locked until a one-time payment is verified.',
         });
       }
       return;
@@ -794,6 +797,9 @@ export default function App() {
   const effectivePlanId = billing?.planId ?? normalizePlanId(profile.plan);
   const planLabel =
     billing?.planName ?? DEFAULT_PUBLIC_PLANS[effectivePlanId].name;
+  const ppfPriceUsd =
+    billing?.payPerFileOffer?.priceUsd ??
+    getPayPerFileOfferForRegion(detectBrowserRegionHint()).priceUsd;
 
   interface SidebarItem {
     id: string;
@@ -827,7 +833,7 @@ export default function App() {
     },
     {
       id: 'pay-per-file',
-      label: 'Pay $5 / File',
+      label: `Pay $${ppfPriceUsd} / File`,
       icon: CreditCard,
       isActive: activeView === 'pay-per-file',
       onClick: () => {
@@ -909,7 +915,7 @@ export default function App() {
 
   const breadcrumbTitle =
     activeView === 'pay-per-file'
-      ? 'Pay $5 & Process One File'
+      ? `Pay $${ppfPriceUsd} & Process One File`
       : activeView === 'workspace' && selectedProject
         ? `Clear Data / ${selectedProject.name}`
         : activeView === 'workspace'
@@ -1319,7 +1325,7 @@ export default function App() {
             />
           )}
 
-          {/* ==================== $5 ONE-TIME PER FILE VIEW ==================== */}
+          {/* ==================== SINGLE-FILE ONE-TIME VIEW ==================== */}
           {activeView === 'pay-per-file' && (
             <PayPerFileWorkflow
               jobs={payPerFileJobs}

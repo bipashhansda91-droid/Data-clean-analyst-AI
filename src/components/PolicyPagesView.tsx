@@ -12,7 +12,11 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { PublicPlanConfig } from '../shared/saasPlans';
-import { fetchPublicPlans, getFallbackPublicPlans } from '../services/saasService';
+import {
+  detectBrowserRegionHint,
+  fetchPublicPlans,
+  getFallbackPublicPlans,
+} from '../services/saasService';
 
 export type PolicyPageType = 'privacy' | 'terms' | 'subscription-policy';
 
@@ -112,19 +116,28 @@ export function PolicyPagesView({
   onOpenPricing,
 }: PolicyPagesViewProps) {
   const [plans, setPlans] = useState<PublicPlanConfig[]>(() => getFallbackPublicPlans());
+  const [detectedRegion, setDetectedRegion] = useState(() => detectBrowserRegionHint());
   const isDark = variant === 'public';
 
   useEffect(() => {
     let active = true;
     void fetchPublicPlans().then((res) => {
-      if (active && res.plans.length > 0) {
+      if (!active) return;
+      if (res.plans.length > 0) {
         setPlans(res.plans);
+      }
+      if (res.detectedRegion) {
+        setDetectedRegion(res.detectedRegion);
       }
     });
     return () => {
       active = false;
     };
   }, []);
+
+  const dayPassPlan = plans.find((p) => p.id === 'day_pass');
+  const dayPassPriceUsd =
+    dayPassPlan?.monthlyPriceUsd ?? (detectedRegion === 'IN' ? 6 : 15);
 
   const cardClass = isDark
     ? 'rounded-2xl bg-[#0b1536]/95 border border-white/12 p-6 sm:p-8 text-slate-200 shadow-xl shadow-blue-950/30 space-y-6'
@@ -444,7 +457,7 @@ export function PolicyPagesView({
               )}
             </div>
             <p className={`text-sm leading-relaxed ${mutedClass}`}>
-              DataClean AI offers six transparent plans — a $0 Free tier, a $5 per-day buy option (Day Pass), and four monthly subscription tiers — with separate Input and Output token allowances and clear file limits:
+              DataClean AI offers six transparent plans — a $0 Free tier, a ${dayPassPriceUsd} single-file Pay Per File option (PDF, CSV &amp; Excel upload/download), and four monthly subscription tiers — with separate Input and Output token allowances and clear file limits:
             </p>
 
             {/* Exact 6-Plan Table (Synced live from PublicPlanConfig — NEVER exposes internal budgets) */}
@@ -534,7 +547,11 @@ export function PolicyPagesView({
                 <strong>Free ($0) Plan File Limit:</strong> The Free plan allows <strong>1 file total</strong> (one-time allowance, not per month).
               </li>
               <li>
-                <strong>$5 Day Pass (Per-Day Buy Option):</strong> A one-time <strong>$5 per-day purchase</strong> granting <strong>1 file</strong> valid for 24 hours with no recurring monthly subscription. You can purchase a new Day Pass on any day you need to process a file.
+                <strong>
+                  Pay Per File (${dayPassPriceUsd}
+                  {detectedRegion === 'IN' ? ' India Special Offer, Original $20' : ''}):
+                </strong>{' '}
+                A one-time purchase granting <strong>only 1 file access</strong> (PDF, CSV, or Excel upload &amp; download supported) with no recurring monthly subscription. Every new single-file job requires a new one-time payment.
               </li>
               <li>
                 <strong>Monthly Paid Plan Daily File Limit:</strong> Monthly subscriptions (Small, Medium, Long, Very Long) allow <strong>2 files per day</strong> with no monthly file cap, resetting automatically at <strong>12:00 AM Asia/Kolkata (IST)</strong>. Unused daily files do not carry forward.
@@ -555,7 +572,7 @@ export function PolicyPagesView({
             </h2>
             <ul className={`list-disc pl-5 space-y-2 text-sm leading-relaxed ${mutedClass}`}>
               <li>
-                <strong>Billing Cycle:</strong> The <strong>$5 Day Pass</strong> is a one-time 24-hour purchase with no automatic renewal. Monthly paid subscriptions run on a <strong>monthly recurring billing cycle</strong>.
+                <strong>Billing Cycle:</strong> The <strong>${dayPassPriceUsd} Pay Per File</strong> option is a one-time single-file purchase with no automatic renewal. Monthly paid subscriptions run on a <strong>monthly recurring billing cycle</strong>.
               </li>
               <li>
                 <strong>Payment Processing &amp; Activation:</strong> When live billing is enabled, payments are processed through <strong>Stripe Checkout</strong>. Day Passes and paid subscriptions are activated solely upon cryptographically verified Stripe server webhooks — never from unverified client redirects.

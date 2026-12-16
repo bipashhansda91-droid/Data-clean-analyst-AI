@@ -49,16 +49,62 @@ describe('Backend API routing & Vercel serverless compatibility (HTTP 404 regres
     expect(body.authConfigured).toBe(true);
   });
 
-  it('serves GET /api/public/plans with 200 JSON and all 6 plans including $5 day_pass', async () => {
-    const res = await fetch(`${baseUrl}/api/public/plans`);
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      plans: Array<{ id: string; monthlyPriceUsd: number }>;
+  it('serves GET /api/public/plans with 200 JSON, all 6 plans, regional $6 India Special Offer ($20 original) hidden outside India, and $15 Global 1-file PDF access', async () => {
+    const inRes = await fetch(`${baseUrl}/api/public/plans`, {
+      headers: { 'x-vercel-ip-country': 'IN' },
+    });
+    expect(inRes.status).toBe(200);
+    const inBody = (await inRes.json()) as {
+      plans: Array<{ id: string; monthlyPriceUsd: number; allowPdfDocxExport?: boolean }>;
+      detectedRegion?: string;
+      detectedCountryCode?: string | null;
+      payPerFileOffer?: {
+        region: string;
+        priceUsd: number;
+        originalPriceUsd: number | null;
+        singleFileOnly: boolean;
+        pdfSupported: boolean;
+      };
+      specialOffer?: unknown;
     };
-    expect(Array.isArray(body.plans)).toBe(true);
-    expect(body.plans).toHaveLength(6);
-    const dayPass = body.plans.find((p) => p.id === 'day_pass');
-    expect(dayPass?.monthlyPriceUsd).toBe(5);
+    expect(Array.isArray(inBody.plans)).toBe(true);
+    expect(inBody.plans).toHaveLength(6);
+    expect(inBody.specialOffer).toBeUndefined();
+    const inDayPass = inBody.plans.find((p) => p.id === 'day_pass');
+    expect(inDayPass?.monthlyPriceUsd).toBe(6);
+    expect(inDayPass?.allowPdfDocxExport).toBe(true);
+    expect(inBody.detectedCountryCode).toBe('IN');
+    expect(inBody.detectedRegion).toBe('IN');
+    expect(inBody.payPerFileOffer).toMatchObject({
+      region: 'IN',
+      priceUsd: 6,
+      originalPriceUsd: 20,
+      fileAccessCount: 1,
+      pdfSupported: true,
+    });
+
+    // Outside India: ONLY $15 1-file plan is shown; $6 / $20 India special offer MUST NOT appear
+    const usRes = await fetch(`${baseUrl}/api/public/plans`, {
+      headers: { 'x-vercel-ip-country': 'US' },
+    });
+    expect(usRes.status).toBe(200);
+    const usText = await usRes.text();
+    const usBody = JSON.parse(usText) as typeof inBody;
+    const usDayPass = usBody.plans.find((p) => p.id === 'day_pass');
+    expect(usDayPass?.monthlyPriceUsd).toBe(15);
+    expect(usDayPass?.allowPdfDocxExport).toBe(true);
+    expect(usBody.detectedCountryCode).toBe('US');
+    expect(usBody.detectedRegion).toBe('GLOBAL');
+    expect(usBody.payPerFileOffer).toMatchObject({
+      region: 'GLOBAL',
+      priceUsd: 15,
+      originalPriceUsd: null,
+      fileAccessCount: 1,
+      pdfSupported: true,
+    });
+    expect(usText).not.toContain('$6');
+    expect(usText).not.toContain('$20');
+    expect(usText).not.toContain('"originalPriceUsd":20');
   });
 
   it('returns structured JSON 404 (never HTML) for unknown /api/* routes', async () => {
@@ -84,6 +130,7 @@ describe('Backend API routing & Vercel serverless compatibility (HTTP 404 regres
       { method: 'POST', path: '/api/pay-per-file/jobs/test-job/verify' },
       { method: 'POST', path: '/api/pay-per-file/jobs/test-job/process' },
       { method: 'GET', path: '/api/pay-per-file/jobs/test-job/download?format=csv' },
+      { method: 'GET', path: '/api/pay-per-file/jobs/test-job/download?format=pdf' },
       { method: 'POST', path: '/api/pay-per-file/jobs/test-job/link-project' },
       { method: 'POST', path: '/api/files/parse' },
       { method: 'POST', path: '/api/ai/clean' },

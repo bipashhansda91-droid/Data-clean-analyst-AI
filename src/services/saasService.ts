@@ -2,19 +2,28 @@ import { auth } from '../firebase';
 import { apiClient, interceptHttpError, resolveApiUrl } from '../api/client';
 import {
   DEFAULT_PUBLIC_PLANS,
+  getPayPerFileOfferForRegion,
+  PAY_PER_FILE_GLOBAL_PRICE_USD,
+  PAY_PER_FILE_INDIA_ORIGINAL_PRICE_USD,
+  PAY_PER_FILE_INDIA_PRICE_USD,
   PLAN_ORDER,
   type AdminDashboardSnapshot,
   type AdminPlanConfig,
   type PayPerFileJobDetail,
   type PayPerFileJobSummary,
   type PublicPlanConfig,
+  type RegionalPayPerFileOffer,
   type SaasPlanId,
+  type SpecialOfferRegion,
   type UserBillingSnapshot,
 } from '../shared/saasPlans';
 
 export interface PublicPlansResponse {
   plans: PublicPlanConfig[];
   resetTimezone: string;
+  detectedCountryCode?: string | null;
+  detectedRegion?: SpecialOfferRegion;
+  payPerFileOffer?: RegionalPayPerFileOffer;
 }
 
 export interface CheckoutSessionResponse {
@@ -31,11 +40,55 @@ export interface ExportAuthorizationResponse {
   allowPdfDocxExport: boolean;
 }
 
-export function getFallbackPublicPlans(): PublicPlanConfig[] {
-  return PLAN_ORDER.map((id) => ({
-    ...DEFAULT_PUBLIC_PLANS[id],
-    features: [...DEFAULT_PUBLIC_PLANS[id].features],
-  }));
+export function detectBrowserRegionHint(): SpecialOfferRegion {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    if (/^Asia\/(Kolkata|Calcutta)$/i.test(tz)) {
+      return 'IN';
+    }
+    const lang = typeof navigator !== 'undefined' ? navigator.language || '' : '';
+    if (/-IN$/i.test(lang)) {
+      return 'IN';
+    }
+  } catch {
+    // ignore environment without Intl/navigator
+  }
+  return 'GLOBAL';
+}
+
+export function getFallbackPublicPlans(
+  region: SpecialOfferRegion = detectBrowserRegionHint()
+): PublicPlanConfig[] {
+  return PLAN_ORDER.map((id) => {
+    const base: PublicPlanConfig = {
+      ...DEFAULT_PUBLIC_PLANS[id],
+      features: [...DEFAULT_PUBLIC_PLANS[id].features],
+    };
+    if (id === 'day_pass') {
+      if (region === 'IN') {
+        base.monthlyPriceUsd = PAY_PER_FILE_INDIA_PRICE_USD;
+        base.tagline = `India Special Offer — Pay $${PAY_PER_FILE_INDIA_PRICE_USD} once (Original $${PAY_PER_FILE_INDIA_ORIGINAL_PRICE_USD}) for 1 CSV, Excel, or PDF file.`;
+        base.features = [
+          `SPECIAL OFFER: Original $${PAY_PER_FILE_INDIA_ORIGINAL_PRICE_USD} → Offer $${PAY_PER_FILE_INDIA_PRICE_USD}`,
+          'Only 1 File Access Per Payment (No Auto-Renewal)',
+          'PDF Upload & PDF Download Available',
+          'AI Cleaning, Analysis & Before/After Preview',
+          'CSV and Excel Upload & Secure Download',
+        ];
+      } else {
+        base.monthlyPriceUsd = PAY_PER_FILE_GLOBAL_PRICE_USD;
+        base.tagline = `Pay $${PAY_PER_FILE_GLOBAL_PRICE_USD} once for 1 file access (PDF, CSV & Excel supported).`;
+        base.features = [
+          `$${PAY_PER_FILE_GLOBAL_PRICE_USD} One-Time Payment — Only 1 File Access`,
+          'No Subscription — Never Auto-Renewed',
+          'PDF Upload & PDF Download Available',
+          'AI Cleaning, Analysis & Before/After Preview',
+          'CSV and Excel Upload & Secure Download',
+        ];
+      }
+    }
+    return base;
+  });
 }
 
 /**
@@ -43,24 +96,44 @@ export function getFallbackPublicPlans(): PublicPlanConfig[] {
  * Never exposes internal AI cost budgets or API expenses.
  */
 export async function fetchPublicPlans(): Promise<PublicPlansResponse> {
+  const hint = detectBrowserRegionHint();
   try {
-    const response = await fetch(resolveApiUrl('/api/public/plans'), {
+    const response = await fetch(resolveApiUrl(`/api/public/plans?region=${encodeURIComponent(hint)}`), {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
     if (!response.ok) {
-      return { plans: getFallbackPublicPlans(), resetTimezone: 'Asia/Kolkata' };
+      return {
+        plans: getFallbackPublicPlans(hint),
+        resetTimezone: 'Asia/Kolkata',
+        detectedRegion: hint,
+        payPerFileOffer: getPayPerFileOfferForRegion(hint),
+      };
     }
     const data = (await response.json()) as Partial<PublicPlansResponse>;
+    const effectiveRegion = data.detectedRegion ?? hint;
     if (!Array.isArray(data.plans) || data.plans.length === 0) {
-      return { plans: getFallbackPublicPlans(), resetTimezone: 'Asia/Kolkata' };
+      return {
+        plans: getFallbackPublicPlans(effectiveRegion),
+        resetTimezone: 'Asia/Kolkata',
+        detectedRegion: effectiveRegion,
+        payPerFileOffer: data.payPerFileOffer ?? getPayPerFileOfferForRegion(effectiveRegion),
+      };
     }
     return {
       plans: data.plans,
       resetTimezone: data.resetTimezone || 'Asia/Kolkata',
+      detectedCountryCode: data.detectedCountryCode ?? null,
+      detectedRegion: effectiveRegion,
+      payPerFileOffer: data.payPerFileOffer ?? getPayPerFileOfferForRegion(effectiveRegion),
     };
   } catch {
-    return { plans: getFallbackPublicPlans(), resetTimezone: 'Asia/Kolkata' };
+    return {
+      plans: getFallbackPublicPlans(hint),
+      resetTimezone: 'Asia/Kolkata',
+      detectedRegion: hint,
+      payPerFileOffer: getPayPerFileOfferForRegion(hint),
+    };
   }
 }
 
@@ -69,7 +142,11 @@ export async function fetchPublicPlans(): Promise<PublicPlansResponse> {
  * balances, IST daily (or Free monthly) file allowance, renewal date, and usage/payment history.
  */
 export async function fetchUserBillingSnapshot(): Promise<UserBillingSnapshot> {
-  return apiClient.get<UserBillingSnapshot>('/api/billing/me', { maxRetries: 1 });
+  const hint = detectBrowserRegionHint();
+  return apiClient.get<UserBillingSnapshot>(
+    `/api/billing/me?region=${encodeURIComponent(hint)}`,
+    { maxRetries: 1 }
+  );
 }
 
 /**
@@ -81,7 +158,7 @@ export async function createPlanCheckoutSession(
 ): Promise<CheckoutSessionResponse> {
   return apiClient.post<CheckoutSessionResponse>(
     '/api/billing/checkout',
-    { planId },
+    { planId, regionHint: detectBrowserRegionHint() },
     { maxRetries: 0, dedupeKey: `/api/billing/checkout:${planId}` }
   );
 }
@@ -133,7 +210,8 @@ export async function linkReferralOnServer(
 }
 
 // ============================================================================
-// $5 ONE-TIME PAYMENT PER FILE CLIENT API (Server-Verified Payment + Authorized Download)
+// ONE-TIME PAYMENT PER FILE CLIENT API (Server-Verified Payment + Authorized Download)
+// India Special Offer: $6 (Original $20) | Other Countries: $15 (1 file access)
 // ============================================================================
 
 export interface PayPerFileJobsResponse {
@@ -150,6 +228,8 @@ export interface PayPerFileCheckoutResponse {
   checkoutUrl: string;
   sessionId: string;
   jobId: string;
+  priceUsd?: number;
+  region?: SpecialOfferRegion;
 }
 
 export async function fetchPayPerFileJobs(): Promise<PayPerFileJobsResponse> {
@@ -166,11 +246,13 @@ export async function uploadPayPerFileJob(file: File): Promise<PayPerFileJobDeta
     );
   }
 
+  const regionHint = detectBrowserRegionHint();
   const endpoint = '/api/pay-per-file/jobs';
   const runUpload = async (forceRefresh: boolean) => {
     const token = await user.getIdToken(forceRefresh);
     const formData = new FormData();
     formData.append('file', file);
+    formData.append('regionHint', regionHint);
     return fetch(resolveApiUrl(endpoint), {
       method: 'POST',
       credentials: 'same-origin',
@@ -214,7 +296,7 @@ export async function fetchPayPerFileJobDetail(jobId: string): Promise<PayPerFil
 export async function createPayPerFileCheckout(jobId: string): Promise<PayPerFileCheckoutResponse> {
   return apiClient.post<PayPerFileCheckoutResponse>(
     `/api/pay-per-file/jobs/${encodeURIComponent(jobId)}/checkout`,
-    {},
+    { regionHint: detectBrowserRegionHint() },
     { maxRetries: 0, dedupeKey: `/api/pay-per-file/jobs/${jobId}/checkout` }
   );
 }
@@ -252,7 +334,7 @@ export async function linkPayPerFileJobToProject(
  */
 export async function downloadPayPerFileResult(
   jobId: string,
-  format: 'csv' | 'xlsx',
+  format: 'csv' | 'xlsx' | 'pdf',
   fallbackFileName?: string
 ): Promise<void> {
   const user = auth.currentUser;

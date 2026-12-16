@@ -2,12 +2,15 @@ import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, Type } from '@google/genai';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import multer from 'multer';
 import mammoth from 'mammoth';
 import JSZip from 'jszip';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import {
   buildXlsxArrayBuffer,
   matrixToCsvText,
@@ -30,6 +33,7 @@ import {
   SaasEnforcementError,
 } from './server/saasStore.ts';
 import {
+  getPayPerFileOfferForRegion,
   PLAN_ORDER,
   type PublicUsageRecord,
   type SaasPlanId,
@@ -1014,13 +1018,39 @@ app.get('/api/health', rateLimitPublic, (_req: Request, res: Response) => {
   });
 });
 
+function resolveTrustedCountryCode(req: Request): string | null {
+  const candidates = [
+    req.headers['x-vercel-ip-country'],
+    req.headers['cf-ipcountry'],
+    req.headers['x-appengine-country'],
+    req.headers['x-country-code'],
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === 'string') {
+      const code = raw.trim().toUpperCase();
+      if (/^[A-Z]{2}$/.test(code) && code !== 'XX' && code !== 'T1') {
+        return code;
+      }
+    }
+  }
+  return null;
+}
+
 // ============================================================================
 // PUBLIC PRICING ROUTE — Strictly Customer-Safe (ZERO Internal AI Cost Data)
 // ============================================================================
-app.get('/api/public/plans', rateLimitPublic, (_req: Request, res: Response) => {
+app.get('/api/public/plans', rateLimitPublic, (req: Request, res: Response) => {
+  const trustedCountryCode = resolveTrustedCountryCode(req);
+  const resolvedOffer = saasStore.resolveSpecialOfferRegion({
+    trustedCountryCode,
+    regionHint: typeof req.query.region === 'string' ? req.query.region : null,
+  });
   res.json({
-    plans: saasStore.getPublicPlans(),
+    plans: saasStore.getPublicPlans(resolvedOffer.region),
     resetTimezone: 'Asia/Kolkata',
+    detectedCountryCode: resolvedOffer.countryCode,
+    detectedRegion: resolvedOffer.region,
+    payPerFileOffer: getPayPerFileOfferForRegion(resolvedOffer.region),
   });
 });
 
@@ -1033,7 +1063,17 @@ app.get(
   rateLimitBilling,
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const snapshot = await saasStore.getUserBillingSnapshot(toSaasAuth(req));
+      const trustedCountryCode = resolveTrustedCountryCode(req);
+      const regionHint =
+        typeof req.query.region === 'string'
+          ? req.query.region
+          : typeof req.headers['x-region-hint'] === 'string'
+            ? req.headers['x-region-hint']
+            : null;
+      const snapshot = await saasStore.getUserBillingSnapshot(toSaasAuth(req), new Date(), {
+        trustedCountryCode,
+        regionHint,
+      });
       res.json(snapshot);
     } catch (err) {
       handleRouteError(res, err, '/api/billing/me');
@@ -1074,7 +1114,10 @@ app.post(
   rateLimitBilling,
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const { planId } = (req.body || {}) as { planId?: string };
+      const { planId, regionHint } = (req.body || {}) as {
+        planId?: string;
+        regionHint?: string;
+      };
       if (!planId || !PLAN_ORDER.includes(planId as SaasPlanId)) {
         res.status(400).json({
           error: 'Please select a valid subscription plan.',
@@ -1086,6 +1129,8 @@ app.post(
       const result = await saasStore.createCheckoutSession(toSaasAuth(req), {
         planId: planId as SaasPlanId,
         appBaseUrl: resolveAppBaseUrl(req),
+        trustedCountryCode: resolveTrustedCountryCode(req),
+        regionHint,
       });
       res.json(result);
     } catch (err) {
@@ -1132,10 +1177,11 @@ app.post(
 );
 
 // ============================================================================
-// $5 ONE-TIME PAYMENT PER FILE ROUTES (Server-Verified Payment + Locked Processing)
-// One successful $5 payment = exactly ONE file-processing job. Never auto-renews.
+// ONE-TIME PAYMENT PER FILE ROUTES (Server-Verified Payment + Locked Processing)
+// India Special Offer: $6 (Original $20) | Other Countries: $15 (1 file access)
+// Supports PDF, CSV, and Excel (.xlsx / .xls) upload & download. Never auto-renews.
 // ============================================================================
-function sanitizeDownloadFilename(rawName: string, ext: 'csv' | 'xlsx'): string {
+function sanitizeDownloadFilename(rawName: string, ext: 'csv' | 'xlsx' | 'pdf'): string {
   const base = path
     .basename(rawName || 'dataset')
     .replace(/\.[^.]+$/, '')
@@ -1151,6 +1197,186 @@ function neutralizeCsvFormulaCell(value: unknown): string {
     return `'${str}`;
   }
   return str;
+}
+
+function extractTextFromPdfBufferFallback(buffer: Buffer): string {
+  const chunks: string[] = [];
+  const raw = buffer.toString('latin1');
+  const streamRegex = /stream\r?\n([\s\S]*?)\r?\n?endstream/g;
+  let match: RegExpExecArray | null;
+
+  const collectTextOperators = (content: string) => {
+    const literalRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*(?:Tj|'|")/g;
+    let lit: RegExpExecArray | null;
+    while ((lit = literalRegex.exec(content)) !== null) {
+      const decoded = lit[1]
+        .replace(/\\n/g, '\n')
+        .replace(/\\r/g, '\n')
+        .replace(/\\t/g, '\t')
+        .replace(/\\\(/g, '(')
+        .replace(/\\\)/g, ')')
+        .replace(/\\\\/g, '\\')
+        .trim();
+      if (decoded.length >= 2) {
+        chunks.push(decoded);
+      }
+    }
+    const arrayRegex = /\[((?:[^[\]]|\n)*?)\]\s*TJ/g;
+    let arrMatch: RegExpExecArray | null;
+    while ((arrMatch = arrayRegex.exec(content)) !== null) {
+      const inner = arrMatch[1];
+      const parts: string[] = [];
+      const partRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g;
+      let p: RegExpExecArray | null;
+      while ((p = partRegex.exec(inner)) !== null) {
+        parts.push(
+          p[1]
+            .replace(/\\\(/g, '(')
+            .replace(/\\\)/g, ')')
+            .replace(/\\\\/g, '\\')
+        );
+      }
+      const line = parts.join('').trim();
+      if (line.length >= 2) {
+        chunks.push(line);
+      }
+    }
+  };
+
+  while ((match = streamRegex.exec(raw)) !== null) {
+    const startIdx = match.index + match[0].indexOf(match[1]);
+    const streamBuf = buffer.subarray(startIdx, startIdx + match[1].length);
+    try {
+      const inflated = zlib.inflateSync(streamBuf).toString('utf8');
+      collectTextOperators(inflated);
+    } catch {
+      collectTextOperators(match[1]);
+    }
+  }
+
+  if (chunks.length === 0) {
+    collectTextOperators(raw);
+  }
+
+  if (chunks.length > 0) {
+    return chunks.join('\n').slice(0, 60000);
+  }
+
+  // Last-resort printable UTF-8 lines excluding PDF header/object tokens
+  const lines = buffer
+    .toString('utf8')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((l) => l.replace(/[^\x20-\x7E\t]/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter(
+      (l) =>
+        l.length >= 4 &&
+        !/^(%PDF-|%|\d+\s+\d+\s+obj|endobj|stream|endstream|xref|trailer|startxref|%%EOF|<<|>>|\/\w+)/i.test(
+          l
+        )
+    );
+  return lines.join('\n').slice(0, 60000);
+}
+
+function buildPayPerFilePdfBuffer(params: {
+  fileName: string;
+  cleaningSummary: string;
+  analysisInsights: string[];
+  qualityScoreBefore: number;
+  qualityScoreAfter: number;
+  stats: {
+    originalRows: number;
+    cleanedRows: number;
+    duplicatesRemoved: number;
+    fieldsNormalized: number;
+    missingFlagged: number;
+  };
+  cleanedColumns: string[];
+  cleanedRows: Record<string, string>[];
+}): Buffer {
+  const landscape = params.cleanedColumns.length > 5;
+  const doc = new jsPDF({
+    orientation: landscape ? 'landscape' : 'portrait',
+    unit: 'pt',
+    format: 'a4',
+  });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const marginX = 36;
+  const contentWidth = pageWidth - marginX * 2;
+
+  // Header Banner
+  doc.setFillColor(15, 36, 96);
+  doc.rect(0, 0, pageWidth, 68, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.text('DataClean AI — Cleaned File Report', marginX, 28);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text(
+    `Source: ${params.fileName.slice(0, 60)}   |   Quality Score: ${params.qualityScoreBefore}/100 -> ${params.qualityScoreAfter}/100   |   Cleaned Rows: ${params.cleanedRows.length}`,
+    marginX,
+    47
+  );
+
+  let cursorY = 88;
+  doc.setTextColor(30, 41, 59);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text('Executive Cleaning Summary', marginX, cursorY);
+  cursorY += 15;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  const summaryText =
+    params.cleaningSummary ||
+    `Removed ${params.stats.duplicatesRemoved} duplicates, normalized ${params.stats.fieldsNormalized} fields, and flagged ${params.stats.missingFlagged} missing cells.`;
+  const summaryLines = doc.splitTextToSize(summaryText, contentWidth);
+  doc.text(summaryLines, marginX, cursorY);
+  cursorY += summaryLines.length * 12 + 10;
+
+  if (params.analysisInsights.length > 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.text('Key Analysis Insights', marginX, cursorY);
+    cursorY += 14;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    for (const insight of params.analysisInsights.slice(0, 5)) {
+      const wrapped = doc.splitTextToSize(`• ${insight}`, contentWidth);
+      doc.text(wrapped, marginX, cursorY);
+      cursorY += wrapped.length * 11 + 3;
+    }
+    cursorY += 8;
+  }
+
+  const maxCols = params.cleanedColumns.slice(0, 10);
+  const bodyRows = params.cleanedRows.slice(0, 200).map((row) =>
+    maxCols.map((col) => String(row[col] ?? '').slice(0, 120))
+  );
+
+  autoTable(doc, {
+    startY: cursorY,
+    head: [maxCols],
+    body: bodyRows,
+    margin: { left: marginX, right: marginX },
+    styles: {
+      fontSize: 8,
+      cellPadding: 4,
+      textColor: [30, 41, 59],
+      overflow: 'linebreak',
+    },
+    headStyles: {
+      fillColor: [37, 99, 235],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+  });
+
+  return Buffer.from(doc.output('arraybuffer'));
 }
 
 app.get(
@@ -1193,7 +1419,7 @@ app.post(
       const file = req.file;
       if (!file || !file.buffer || file.size === 0) {
         res.status(400).json({
-          error: 'Please upload a non-empty CSV or Excel (.xlsx) file.',
+          error: 'Please upload a non-empty PDF, CSV, or Excel (.xlsx) file.',
           code: 'EMPTY_FILE',
         });
         return;
@@ -1202,9 +1428,9 @@ app.post(
       const originalName =
         path.basename(file.originalname || '').trim().slice(0, 200) || 'uploaded-dataset.csv';
       const ext = path.extname(originalName).toLowerCase();
-      if (ext !== '.csv' && ext !== '.xlsx' && ext !== '.xls') {
+      if (ext !== '.csv' && ext !== '.xlsx' && ext !== '.xls' && ext !== '.pdf') {
         res.status(400).json({
-          error: 'Only CSV and Excel (.xlsx / .xls) files are supported for $5 One-Time Per File processing.',
+          error: 'Only PDF (.pdf), CSV (.csv), and Excel (.xlsx / .xls) files are supported for single-file processing.',
           code: 'UNSUPPORTED_FILE_TYPE',
         });
         return;
@@ -1219,7 +1445,8 @@ app.post(
         return;
       }
 
-      const fileType: 'csv' | 'xlsx' = ext === '.csv' ? 'csv' : 'xlsx';
+      const fileType: 'csv' | 'xlsx' | 'pdf' =
+        ext === '.csv' ? 'csv' : ext === '.pdf' ? 'pdf' : 'xlsx';
       let nonEmptyMatrix: unknown[][] = [];
 
       if (fileType === 'csv') {
@@ -1229,6 +1456,89 @@ app.post(
           return;
         }
         nonEmptyMatrix = parseCsvTextToMatrix(rawCsvText);
+      } else if (fileType === 'pdf') {
+        let extractedText = '';
+        let aiColumns: string[] = [];
+        let aiRows: string[][] = [];
+
+        if (process.env.GEMINI_API_KEY) {
+          try {
+            const ai = getGeminiClient();
+            const base64Pdf = file.buffer.toString('base64');
+            const aiResp = await generateContentWithRetry(
+              ai,
+              {
+                model: resolvePrimaryGeminiModel(),
+                contents: {
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: 'application/pdf',
+                        data: base64Pdf,
+                      },
+                    },
+                    {
+                      text: 'Extract all readable text verbatim into extractedText, and if the PDF contains tables or structured records/line items, extract them into columns and rows (2D string array aligned with columns).',
+                    },
+                  ],
+                },
+                config: {
+                  systemInstruction:
+                    'You are DataClean AI, an accurate PDF parser. Extract readable text and tables faithfully without hallucination. Return valid JSON only.',
+                  responseMimeType: 'application/json',
+                  responseSchema: {
+                    type: Type.OBJECT,
+                    properties: {
+                      extractedText: { type: Type.STRING },
+                      columns: { type: Type.ARRAY, items: { type: Type.STRING } },
+                      rows: {
+                        type: Type.ARRAY,
+                        items: { type: Type.ARRAY, items: { type: Type.STRING } },
+                      },
+                    },
+                    required: ['extractedText', 'columns', 'rows'],
+                  },
+                },
+              },
+              { maxRetries: 1, routeLabel: '/api/pay-per-file/jobs:pdf' }
+            );
+            const parsedPdf = parseJsonSafely<{
+              extractedText?: string;
+              columns?: string[];
+              rows?: string[][];
+            }>(aiResp.text, {});
+            extractedText = String(parsedPdf.extractedText || '').trim();
+            aiColumns = Array.isArray(parsedPdf.columns) ? parsedPdf.columns.map(String) : [];
+            aiRows = Array.isArray(parsedPdf.rows) ? parsedPdf.rows : [];
+          } catch (pdfAiErr) {
+            console.warn('Gemini PDF parse fallback triggered for pay-per-file job:', pdfAiErr);
+          }
+        }
+
+        if (aiColumns.length > 0 && aiRows.length > 0) {
+          nonEmptyMatrix = [aiColumns, ...aiRows];
+        } else {
+          const textToParse = extractedText || extractTextFromPdfBufferFallback(file.buffer);
+          const delimited = tryParseDelimitedText(textToParse);
+          if (delimited.columns.length > 0 && delimited.rows.length > 0) {
+            nonEmptyMatrix = [
+              delimited.columns,
+              ...delimited.rows.map((r) => delimited.columns.map((c) => r[c] ?? '')),
+            ];
+          } else {
+            const textLines = textToParse
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter(Boolean)
+              .slice(0, 300);
+            if (textLines.length > 0) {
+              nonEmptyMatrix = [
+                ['Line', 'Extracted Text'],
+                ...textLines.map((line, idx) => [String(idx + 1), replaceMissingInCell(line)]),
+              ];
+            }
+          }
+        }
       } else {
         let parsedWorkbook: Awaited<ReturnType<typeof readXlsxToSheets>>;
         try {
@@ -1238,7 +1548,7 @@ app.post(
             error:
               xlsxErr instanceof Error
                 ? xlsxErr.message
-                : `Could not read "${originalName}". Please re-save as .xlsx or .csv and try again.`,
+                : `Could not read "${originalName}". Please re-save as .xlsx, .csv, or .pdf and try again.`,
             code: 'INVALID_SPREADSHEET',
           });
           return;
@@ -1258,7 +1568,10 @@ app.post(
 
       if (nonEmptyMatrix.length < 2) {
         res.status(400).json({
-          error: 'The spreadsheet must include a header row and at least 1 data row.',
+          error:
+            fileType === 'pdf'
+              ? 'No readable text or tabular rows could be extracted from this PDF. It may be blank, image-only without text, or password-protected.'
+              : 'The spreadsheet must include a header row and at least 1 data row.',
           code: 'EMPTY_SPREADSHEET',
         });
         return;
@@ -1281,6 +1594,14 @@ app.post(
       ]);
       const qualityBefore = computeDataQualityScore(columns, rows).score;
 
+      const trustedCountryCode = resolveTrustedCountryCode(req);
+      const regionHint =
+        typeof (req.body as { regionHint?: unknown })?.regionHint === 'string'
+          ? String((req.body as { regionHint: string }).regionHint)
+          : typeof req.query.region === 'string'
+            ? req.query.region
+            : null;
+
       const job = await saasStore.createPayPerFileJob(toSaasAuth(req), {
         fileName: originalName,
         fileType,
@@ -1289,6 +1610,8 @@ app.post(
         rows,
         rawCsvText: rawCsv,
         qualityScoreBefore: qualityBefore,
+        trustedCountryCode,
+        regionHint,
       });
 
       res.status(201).json({
@@ -1326,9 +1649,12 @@ app.post(
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const jobId = String(req.params.jobId || '').trim();
+      const { regionHint } = (req.body || {}) as { regionHint?: string };
       const result = await saasStore.createPayPerFileCheckoutSession(toSaasAuth(req), {
         jobId,
         appBaseUrl: resolveAppBaseUrl(req),
+        trustedCountryCode: resolveTrustedCountryCode(req),
+        regionHint,
       });
       res.json(result);
     } catch (err) {
@@ -1488,9 +1814,9 @@ app.get(
     try {
       const jobId = String(req.params.jobId || '').trim();
       const formatRaw = String(req.query.format || 'csv').trim().toLowerCase();
-      if (formatRaw !== 'csv' && formatRaw !== 'xlsx') {
+      if (formatRaw !== 'csv' && formatRaw !== 'xlsx' && formatRaw !== 'pdf') {
         res.status(400).json({
-          error: 'Download format must be "csv" or "xlsx".',
+          error: 'Download format must be "csv", "xlsx", or "pdf".',
           code: 'INVALID_DOWNLOAD_FORMAT',
         });
         return;
@@ -1500,6 +1826,16 @@ app.get(
         toSaasAuth(req),
         jobId
       );
+
+      if (formatRaw === 'pdf') {
+        const pdfBuffer = buildPayPerFilePdfBuffer(authorized);
+        const safeName = sanitizeDownloadFilename(authorized.fileName, 'pdf');
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(pdfBuffer);
+        return;
+      }
 
       if (formatRaw === 'xlsx') {
         const xlsxBuffer = await buildXlsxArrayBuffer([

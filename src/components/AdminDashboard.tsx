@@ -1437,7 +1437,7 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
                           className="px-2.5 py-1 text-xs bg-white border border-slate-300 rounded-md text-slate-800 focus:border-blue-600 focus:outline-none cursor-pointer"
                         >
                           <option value="free">Free ($0/mo)</option>
-                          <option value="day_pass">Pay Per File ($5/file)</option>
+                          <option value="day_pass">Pay Per File ($6 IN / $15 Global)</option>
                           <option value="small">Small ($99/mo)</option>
                           <option value="medium">Medium ($299/mo)</option>
                           <option value="long">Long ($599/mo)</option>

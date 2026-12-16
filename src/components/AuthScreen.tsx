@@ -560,7 +560,7 @@ export function AuthScreen({
                   planId === 'free'
                     ? 'Create your free account to get started with 1 free file and 10,000 input tokens.'
                     : planId === 'day_pass'
-                      ? 'Create your account or log in to buy a $5 Day Pass (1 file per-day option).'
+                      ? 'Create your account or log in to unlock single-file processing (only 1 file access — PDF, CSV & Excel supported).'
                       : `Create your account or log in to subscribe to the ${planId.replace('_', ' ').toUpperCase()} plan.`
                 );
               }}

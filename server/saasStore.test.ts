@@ -15,12 +15,13 @@ function signStripePayload(rawBody: string, secret: string, timestampSec: number
   return `t=${timestampSec},v1=${sig}`;
 }
 
-describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus Files, Daily IST Reset, Token Accounting, Stripe Webhooks & AI Cost Budget Protection', () => {
-  it('defines all six plans with exact prices, token limits, file limits, and private AI Cost Budgets', () => {
+describe('Data Clean AI — Full 6-Plan SaaS Engine, Regional $6/$15 Single-File Plan (PDF Support), Referral Bonus Files, Daily IST Reset, Token Accounting, Stripe Webhooks & AI Cost Budget Protection', () => {
+  it('defines all six plans with exact prices, token limits, file limits, PDF access, and private AI Cost Budgets', () => {
     const store = new SaasStore(null);
-    const publicPlans = store.getPublicPlans();
+    const indiaPlans = store.getPublicPlans('IN');
+    const globalPlans = store.getPublicPlans('GLOBAL');
 
-    expect(publicPlans.map((p) => p.id)).toEqual([
+    expect(indiaPlans.map((p) => p.id)).toEqual([
       'free',
       'day_pass',
       'small',
@@ -28,8 +29,14 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
       'long',
       'very_long',
     ]);
-    expect(publicPlans.map((p) => p.monthlyPriceUsd)).toEqual([0, 5, 99, 299, 599, 999]);
-    expect(publicPlans.map((p) => p.billingInterval)).toEqual([
+    expect(indiaPlans.map((p) => p.monthlyPriceUsd)).toEqual([0, 6, 99, 299, 599, 999]);
+    expect(globalPlans.map((p) => p.monthlyPriceUsd)).toEqual([0, 15, 99, 299, 599, 999]);
+    expect(indiaPlans[1].allowPdfDocxExport).toBe(true);
+    expect(globalPlans[1].allowPdfDocxExport).toBe(true);
+    expect(JSON.stringify(globalPlans)).not.toContain('$6');
+    expect(JSON.stringify(globalPlans)).not.toContain('$20');
+
+    expect(indiaPlans.map((p) => p.billingInterval)).toEqual([
       'free',
       'day',
       'month',
@@ -37,7 +44,7 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
       'month',
       'month',
     ]);
-    expect(publicPlans.map((p) => p.monthlyInputTokens)).toEqual([
+    expect(indiaPlans.map((p) => p.monthlyInputTokens)).toEqual([
       10_000,
       10_000,
       10_000,
@@ -45,7 +52,7 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
       500_000,
       1_000_000,
     ]);
-    expect(publicPlans.map((p) => p.monthlyOutputTokens)).toEqual([
+    expect(indiaPlans.map((p) => p.monthlyOutputTokens)).toEqual([
       2_000,
       2_000,
       2_000,
@@ -54,15 +61,17 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
       100_000,
     ]);
 
-    // Free plan = 1 file total; Day Pass ($5/day) = 1 file/day; Monthly paid plans = 2 files/day
-    expect(publicPlans[0].monthlyFileLimit).toBe(1);
-    expect(publicPlans[0].dailyFileLimit).toBeNull();
-    expect(publicPlans[1].dailyFileLimit).toBe(1);
-    expect(publicPlans[1].monthlyFileLimit).toBeNull();
-    for (const monthlyPaidPlan of publicPlans.slice(2)) {
+    // Free plan = 1 file total; Day Pass ($6 India / $15 Global) = 1 file; Monthly paid plans = 2 files/day
+    expect(indiaPlans[0].monthlyFileLimit).toBe(1);
+    expect(indiaPlans[0].dailyFileLimit).toBeNull();
+    expect(indiaPlans[1].dailyFileLimit).toBe(1);
+    expect(indiaPlans[1].monthlyFileLimit).toBeNull();
+    for (const monthlyPaidPlan of indiaPlans.slice(2)) {
       expect(monthlyPaidPlan.dailyFileLimit).toBe(2);
       expect(monthlyPaidPlan.monthlyFileLimit).toBeNull();
     }
+
+    const publicPlans = globalPlans;
 
     // Public plan payload must NEVER contain private aiCostBudgetUsd
     for (const plan of publicPlans) {
@@ -112,7 +121,7 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
     });
   });
 
-  it('activates $5 Day Pass (1 file per-day buy option) via verified webhook, enforces 1 file limit, and auto-expires to Free after 24 hours', async () => {
+  it('activates regional Day Pass ($6 India Special Offer / $15 Global, 1 file access) via verified webhook, enforces 1 file limit, and auto-expires to Free after 24 hours', async () => {
     const store = new SaasStore(null);
     const user = { uid: 'u_day_pass', email: 'daypass@example.com' };
     const purchaseTime = new Date('2026-11-26T10:00:00Z');
@@ -120,7 +129,7 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
 
     await store.getUserBillingSnapshot(user, purchaseTime);
 
-    // Verified one-time Stripe Checkout session for $5 Day Pass
+    // Verified one-time Stripe Checkout session for India $6 Day Pass (1 file + PDF support)
     const webhookResult = await store.processVerifiedStripeEvent(
       {
         id: 'evt_day_pass_1',
@@ -129,9 +138,9 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
           object: {
             id: 'cs_day_pass_1',
             payment_status: 'paid',
-            amount_total: 500,
+            amount_total: 600,
             currency: 'usd',
-            metadata: { uid: user.uid, planId: 'day_pass' },
+            metadata: { uid: user.uid, planId: 'day_pass', offerRegion: 'IN' },
           },
         },
       },
@@ -140,21 +149,25 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
     expect(webhookResult.processed).toBe(true);
     expect(webhookResult.action).toBe('activated_day_pass');
 
-    const activeSnap = await store.getUserBillingSnapshot(user, purchaseTime);
+    const activeSnap = await store.getUserBillingSnapshot(user, purchaseTime, {
+      trustedCountryCode: 'IN',
+    });
     expect(activeSnap.planId).toBe('day_pass');
-    expect(activeSnap.monthlyPriceUsd).toBe(5);
+    expect(activeSnap.monthlyPriceUsd).toBe(6);
     expect(activeSnap.billingInterval).toBe('day');
     expect(activeSnap.dailyFilesLimit).toBe(1);
     expect(activeSnap.dailyFilesRemaining).toBe(1);
+    expect(activeSnap.payPerFileOffer?.pdfSupported).toBe(true);
+    expect((await store.authorizeExportFormat(user, 'pdf', purchaseTime)).allowed).toBe(true);
 
-    // 1st file succeeds on Day Pass
+    // 1st file succeeds on Day Pass (including PDF)
     await store.verifyAndConsumeFileAllowance(
       user,
-      { fileName: 'day_file_1.csv', fileType: 'csv' },
+      { fileName: 'day_file_1.pdf', fileType: 'pdf' },
       purchaseTime
     );
 
-    // 2nd file blocked (1 file limit on $5 Day Pass)
+    // 2nd file blocked (1 file limit on Day Pass)
     await expect(
       store.verifyAndConsumeFileAllowance(
         user,
@@ -210,7 +223,7 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
     expect(referrerSnap.referralBonusFilesEarned).toBe(0);
     expect(referrerSnap.qualifiedReferralsCount).toBe(0);
 
-    // Friend buys $5 Day Pass and processes their 2nd file -> referrer IMMEDIATELY receives +1 bonus file
+    // Friend buys $6 Day Pass (India) and processes their 2nd file -> referrer IMMEDIATELY receives +1 bonus file
     await store.processVerifiedStripeEvent(
       {
         id: 'evt_friend_day_pass',
@@ -219,9 +232,9 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
           object: {
             id: 'cs_friend_day_pass',
             payment_status: 'paid',
-            amount_total: 500,
+            amount_total: 600,
             currency: 'usd',
-            metadata: { uid: friend.uid, planId: 'day_pass' },
+            metadata: { uid: friend.uid, planId: 'day_pass', offerRegion: 'IN' },
           },
         },
       },
@@ -238,7 +251,7 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
     expect(friendSnap.referralFilesProgress).toBe(2);
     expect(friendSnap.referralRewardGranted).toBe(true);
 
-    // Friend buys another pass and processes 3rd file -> referrer MUST NOT receive a second reward from the same friend
+    // Friend buys another pass ($15 Global) and processes 3rd file -> referrer MUST NOT receive a second reward from the same friend
     await store.processVerifiedStripeEvent(
       {
         id: 'evt_friend_day_pass_2',
@@ -247,9 +260,9 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
           object: {
             id: 'cs_friend_day_pass_2',
             payment_status: 'paid',
-            amount_total: 500,
+            amount_total: 1500,
             currency: 'usd',
-            metadata: { uid: friend.uid, planId: 'day_pass' },
+            metadata: { uid: friend.uid, planId: 'day_pass', offerRegion: 'GLOBAL' },
           },
         },
       },
@@ -673,24 +686,31 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
       code: 'EXPORT_PLAN_REQUIRED',
     });
 
+    // Day Pass ($6 India / $15 Global): PDF & DOCX export allowed while active
+    const dayPassUser = { uid: 'u_exp_daypass', email: 'daypass@example.com', emailVerified: true };
+    await store.adminManageUserSubscription(admin, dayPassUser.uid, { planId: 'day_pass', status: 'active' }, now);
+    const dayPassPdf = await store.authorizeExportFormat(dayPassUser, 'pdf', now);
+    expect(dayPassPdf.allowed).toBe(true);
+    expect(dayPassPdf.allowPdfDocxExport).toBe(true);
+
     // Verified Admin: PDF & DOCX allowed
     const adminPdf = await store.authorizeExportFormat(admin, 'pdf', now);
     expect(adminPdf.allowed).toBe(true);
     expect(adminPdf.allowPdfDocxExport).toBe(true);
   });
 
-  it('enforces $5 One-Time Payment Per File: 1 payment = 1 file, server webhook unlock, duplicate & unauthorized access protection', async () => {
+  it('enforces Regional Single-File Payment ($6 India Special Offer vs $15 Global) with PDF upload & download, webhook unlock, duplicate & unauthorized access protection', async () => {
     const store = new SaasStore(null);
     const owner = { uid: 'u_ppf_owner', email: 'buyer@example.com', emailVerified: true };
     const attacker = { uid: 'u_ppf_other', email: 'other@example.com', emailVerified: true };
     const now = new Date('2026-12-13T10:00:00Z');
 
-    // 1. Uploading a CSV stages a locked, unpaid $5 job
+    // 1. Uploading a PDF in India stages a locked, unpaid $6 job (Special Offer: $20 -> $6)
     const job1 = await store.createPayPerFileJob(
       owner,
       {
-        fileName: 'customers_messy.csv',
-        fileType: 'csv',
+        fileName: 'customers_messy.pdf',
+        fileType: 'pdf',
         fileSize: 1024,
         columns: ['Name', 'Email'],
         rows: [
@@ -699,10 +719,14 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
         ],
         rawCsvText: 'Name,Email\nalice ,ALICE@EXAMPLE.COM\nalice ,ALICE@EXAMPLE.COM',
         qualityScoreBefore: 58,
+        trustedCountryCode: 'IN',
+        regionHint: 'IN',
       },
       now
     );
-    expect(job1.priceUsd).toBe(5);
+    expect(job1.priceUsd).toBe(6);
+    expect(job1.fileType).toBe('pdf');
+    expect(job1.region).toBe('IN');
     expect(job1.paymentStatus).toBe('unpaid');
     expect(job1.processingStatus).toBe('locked');
 
@@ -740,6 +764,7 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
         store.createPayPerFileCheckoutSession(owner, {
           jobId: job1.id,
           appBaseUrl: 'https://dataclean.example.com',
+          trustedCountryCode: 'IN',
         })
       ).rejects.toMatchObject({
         status: 503,
@@ -764,6 +789,7 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
               paymentType: 'pay_per_file',
               jobId: job1.id,
               planId: 'day_pass',
+              offerRegion: 'IN',
             },
           },
         },
@@ -778,7 +804,7 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
       code: 'PAYMENT_REQUIRED',
     });
 
-    // 6. Verified $5 Stripe checkout.session.completed unlocks ONLY job1
+    // 6. Verified $6 Stripe checkout.session.completed unlocks ONLY job1
     const unlockRes = await store.processVerifiedStripeEvent(
       {
         id: 'evt_ppf_paid_01',
@@ -787,7 +813,7 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
           object: {
             id: 'cs_ppf_01',
             payment_status: 'paid',
-            amount_total: 500,
+            amount_total: 600,
             currency: 'usd',
             payment_intent: 'pi_ppf_01',
             metadata: {
@@ -795,6 +821,7 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
               paymentType: 'pay_per_file',
               jobId: job1.id,
               planId: 'day_pass',
+              offerRegion: 'IN',
             },
           },
         },
@@ -812,13 +839,14 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
           object: {
             id: 'cs_ppf_01',
             payment_status: 'paid',
-            amount_total: 500,
+            amount_total: 600,
             currency: 'usd',
             metadata: {
               uid: owner.uid,
               paymentType: 'pay_per_file',
               jobId: job1.id,
               planId: 'day_pass',
+              offerRegion: 'IN',
             },
           },
         },
@@ -836,13 +864,14 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
           object: {
             id: 'cs_ppf_01',
             payment_status: 'paid',
-            amount_total: 500,
+            amount_total: 600,
             currency: 'usd',
             metadata: {
               uid: owner.uid,
               paymentType: 'pay_per_file',
               jobId: job1.id,
               planId: 'day_pass',
+              offerRegion: 'IN',
             },
           },
         },
@@ -851,13 +880,13 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
     );
     expect(secondWebhookSameJob.action).toBe(`duplicate_pay_per_file_${job1.id}`);
 
-    const billingSnap = await store.getUserBillingSnapshot(owner, now);
+    const billingSnap = await store.getUserBillingSnapshot(owner, now, { trustedCountryCode: 'IN' });
     const succeededForJob1 = billingSnap.recentPayments.filter(
       (p) => p.status === 'succeeded' && p.jobId === job1.id
     );
     expect(succeededForJob1).toHaveLength(1);
-    expect(succeededForJob1[0].amountUsd).toBe(5);
-    expect(succeededForJob1[0].fileName).toBe('customers_messy.csv');
+    expect(succeededForJob1[0].amountUsd).toBe(6);
+    expect(succeededForJob1[0].fileName).toBe('customers_messy.pdf');
 
     // 7. Claiming & completing job1 succeeds once; re-claiming returns alreadyCompleted (never consumes extra credit)
     const claim1 = await store.claimPayPerFileJobForProcessing(owner, job1.id, now);
@@ -898,16 +927,18 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
     const reClaim = await store.claimPayPerFileJobForProcessing(owner, job1.id, now);
     expect(reClaim.alreadyCompleted).toBe(true);
 
-    // 8. Owner CAN download completed paid job1; attacker STILL gets 403 Forbidden
+    // 8. Owner CAN download completed paid PDF job1 (including summary/stats for PDF export); attacker STILL gets 403 Forbidden
     const dl = await store.getAuthorizedPayPerFileDownload(owner, job1.id);
-    expect(dl.fileName).toBe('customers_messy.csv');
+    expect(dl.fileName).toBe('customers_messy.pdf');
+    expect(dl.fileType).toBe('pdf');
     expect(dl.cleanedRows).toHaveLength(1);
+    expect(dl.cleaningSummary).toContain('Removed 1 duplicate');
     await expect(store.getAuthorizedPayPerFileDownload(attacker, job1.id)).rejects.toMatchObject({
       status: 403,
       code: 'DOWNLOAD_FORBIDDEN',
     });
 
-    // 9. Uploading a second file requires a NEW $5 payment (never auto-unlocked!)
+    // 9. Uploading a second file requires a NEW payment, and non-India IP gets $15 even if regionHint is spoofed as 'IN'
     const job2 = await store.createPayPerFileJob(
       owner,
       {
@@ -918,9 +949,13 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
         rows: [{ OrderId: '101', Total: '50' }],
         rawCsvText: 'OrderId,Total\n101,50',
         qualityScoreBefore: 80,
+        trustedCountryCode: 'US',
+        regionHint: 'IN',
       },
       now
     );
+    expect(job2.priceUsd).toBe(15);
+    expect(job2.region).toBe('GLOBAL');
     expect(job2.paymentStatus).toBe('unpaid');
     expect(job2.processingStatus).toBe('locked');
     await expect(store.claimPayPerFileJobForProcessing(owner, job2.id, now)).rejects.toMatchObject({
@@ -992,7 +1027,7 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
     });
     expect(store.isAdminUser(secondary)).toBe(false);
 
-    // 4. Verified $5 Pay Per File payment is included in Monthly Revenue & Estimated Profit
+    // 4. Verified $6 India Pay Per File payment is included in Monthly Revenue & Estimated Profit
     const buyer = { uid: 'u_ppf_rev', email: 'ppf-buyer@example.com', emailVerified: true };
     const ppfJob = await store.createPayPerFileJob(
       buyer,
@@ -1004,6 +1039,7 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
         rows: [{ Item: 'A', Amount: '10' }],
         rawCsvText: 'Item,Amount\nA,10',
         qualityScoreBefore: 70,
+        trustedCountryCode: 'IN',
       },
       now
     );
@@ -1015,13 +1051,14 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
           object: {
             id: 'cs_admin_rev_ppf_1',
             payment_status: 'paid',
-            amount_total: 500,
+            amount_total: 600,
             currency: 'usd',
             metadata: {
               uid: buyer.uid,
               paymentType: 'pay_per_file',
               jobId: ppfJob.id,
               planId: 'day_pass',
+              offerRegion: 'IN',
             },
           },
         },
@@ -1049,8 +1086,8 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
     );
 
     const snapshot = await store.getAdminDashboardSnapshot(now, admin);
-    // Small ($99) + 1 verified $5 Pay Per File payment = $104
-    expect(snapshot.kpis.monthlyRevenueUsd).toBe(104);
+    // Small ($99) + 1 verified $6 India Pay Per File payment = $105
+    expect(snapshot.kpis.monthlyRevenueUsd).toBe(105);
     expect(snapshot.kpis.actualAiApiExpensesUsd).toBeGreaterThan(0);
     expect(snapshot.kpis.estimatedProfitUsd).toBeCloseTo(
       snapshot.kpis.monthlyRevenueUsd - snapshot.kpis.actualAiApiExpensesUsd,
@@ -1078,6 +1115,129 @@ describe('Data Clean AI — Full 6-Plan SaaS Engine, $5 Day Pass, Referral Bonus
       status: 400,
       code: 'INVALID_PLAN_CONFIG',
     });
+  });
+
+  it('enforces regional Pay-Per-File pricing (India $6 vs $20 original, Global $15 for 1-file access) with anti-spoofing and NO $6 standalone small-plan bypass', async () => {
+    const store = new SaasStore(null);
+    const now = new Date('2026-12-16T10:00:00Z');
+
+    // 1. Trusted IP country overrides spoofed client regionHint
+    const spoofedNonIndia = store.resolveSpecialOfferRegion({
+      trustedCountryCode: 'US',
+      regionHint: 'IN',
+    });
+    expect(spoofedNonIndia.region).toBe('GLOBAL');
+    expect(spoofedNonIndia.priceUsd).toBe(15);
+    expect(spoofedNonIndia.originalPriceUsd).toBeNull();
+
+    const trustedIndia = store.resolveSpecialOfferRegion({
+      trustedCountryCode: 'IN',
+      regionHint: 'GLOBAL',
+    });
+    expect(trustedIndia.region).toBe('IN');
+    expect(trustedIndia.priceUsd).toBe(6);
+    expect(trustedIndia.originalPriceUsd).toBe(20);
+
+    // 2. Fallback to regionHint when no trusted edge header exists (local/direct server)
+    expect(store.resolveSpecialOfferRegion({ regionHint: 'IN' }).priceUsd).toBe(6);
+    expect(store.resolveSpecialOfferRegion({ regionHint: 'GLOBAL' }).priceUsd).toBe(15);
+
+    // 3. Verified webhook unlocks India $6 single-file job & Global $15 single-file job (never small $99 monthly plan!)
+    const indiaUser = { uid: 'u_in_offer', email: 'india-offer@example.com', emailVerified: true };
+    const globalUser = { uid: 'u_global_offer', email: 'global-offer@example.com', emailVerified: true };
+
+    const inJob = await store.createPayPerFileJob(
+      indiaUser,
+      {
+        fileName: 'india_report.pdf',
+        fileType: 'pdf',
+        fileSize: 900,
+        columns: ['Col'],
+        rows: [{ Col: 'val' }],
+        rawCsvText: 'Col\nval',
+        qualityScoreBefore: 70,
+        trustedCountryCode: 'IN',
+      },
+      now
+    );
+    const globalJob = await store.createPayPerFileJob(
+      globalUser,
+      {
+        fileName: 'global_report.pdf',
+        fileType: 'pdf',
+        fileSize: 900,
+        columns: ['Col'],
+        rows: [{ Col: 'val' }],
+        rawCsvText: 'Col\nval',
+        qualityScoreBefore: 70,
+        trustedCountryCode: 'US',
+      },
+      now
+    );
+    expect(inJob.priceUsd).toBe(6);
+    expect(globalJob.priceUsd).toBe(15);
+
+    await store.processVerifiedStripeEvent(
+      {
+        id: 'evt_offer_in_1',
+        type: 'checkout.session.completed',
+        data: {
+          object: {
+            id: 'cs_offer_in_1',
+            payment_status: 'paid',
+            amount_total: 600,
+            currency: 'usd',
+            metadata: {
+              uid: indiaUser.uid,
+              paymentType: 'pay_per_file',
+              jobId: inJob.id,
+              planId: 'day_pass',
+              offerRegion: 'IN',
+            },
+          },
+        },
+      },
+      now
+    );
+
+    const inSnap = await store.getUserBillingSnapshot(indiaUser, now, { trustedCountryCode: 'IN' });
+    expect(inSnap.planId).toBe('free'); // pay-per-file unlocks the single job, not a 30-day small subscription
+    expect(inSnap.detectedRegion).toBe('IN');
+    expect(inSnap.payPerFileOffer?.originalPriceUsd).toBe(20);
+    expect(inSnap.recentPayments[0].amountUsd).toBe(6);
+
+    await store.processVerifiedStripeEvent(
+      {
+        id: 'evt_offer_global_1',
+        type: 'checkout.session.completed',
+        data: {
+          object: {
+            id: 'cs_offer_global_1',
+            payment_status: 'paid',
+            amount_total: 1500,
+            currency: 'usd',
+            metadata: {
+              uid: globalUser.uid,
+              paymentType: 'pay_per_file',
+              jobId: globalJob.id,
+              planId: 'day_pass',
+              offerRegion: 'GLOBAL',
+            },
+          },
+        },
+      },
+      now
+    );
+
+    const globalSnap = await store.getUserBillingSnapshot(globalUser, now, { trustedCountryCode: 'US' });
+    expect(globalSnap.detectedRegion).toBe('GLOBAL');
+    expect(globalSnap.payPerFileOffer?.priceUsd).toBe(15);
+    expect(globalSnap.payPerFileOffer?.originalPriceUsd).toBeNull();
+    expect(globalSnap.recentPayments[0].amountUsd).toBe(15);
+
+    const adminSnap = await store.getAdminDashboardSnapshot(now);
+    // $6 (India) + $15 (Other Countries) = $21
+    expect(adminSnap.kpis.monthlyRevenueUsd).toBe(21);
   });
 });
 

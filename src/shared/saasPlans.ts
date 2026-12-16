@@ -50,9 +50,49 @@ export const PLAN_ORDER: SaasPlanId[] = [
   'very_long',
 ];
 
+export type SpecialOfferRegion = 'IN' | 'GLOBAL';
+
+export interface RegionalPayPerFileOffer {
+  region: SpecialOfferRegion;
+  priceUsd: number;
+  originalPriceUsd: number | null;
+  badge: string;
+  limitedTimeText: string | null;
+  fileAccessCount: 1;
+  pdfSupported: true;
+}
+
+export const PAY_PER_FILE_INDIA_ORIGINAL_PRICE_USD = 20;
+export const PAY_PER_FILE_INDIA_PRICE_USD = 6;
+export const PAY_PER_FILE_GLOBAL_PRICE_USD = 15;
+/** Default fallback constant when region is unspecified (India Special Offer = $6) */
+export const PAY_PER_FILE_PRICE_USD = PAY_PER_FILE_INDIA_PRICE_USD;
+
+export function getPayPerFileOfferForRegion(region: SpecialOfferRegion): RegionalPayPerFileOffer {
+  if (region === 'IN') {
+    return {
+      region: 'IN',
+      priceUsd: PAY_PER_FILE_INDIA_PRICE_USD,
+      originalPriceUsd: PAY_PER_FILE_INDIA_ORIGINAL_PRICE_USD,
+      badge: 'SPECIAL OFFER',
+      limitedTimeText: 'Limited Time Offer!',
+      fileAccessCount: 1,
+      pdfSupported: true,
+    };
+  }
+  return {
+    region: 'GLOBAL',
+    priceUsd: PAY_PER_FILE_GLOBAL_PRICE_USD,
+    originalPriceUsd: null,
+    badge: '1 File Access Only',
+    limitedTimeText: null,
+    fileAccessCount: 1,
+    pdfSupported: true,
+  };
+}
+
 export const REFERRAL_REQUIRED_FRIEND_FILES = 2;
 export const REFERRAL_ONE_TIME_BONUS_FILES = 1;
-export const PAY_PER_FILE_PRICE_USD = 5;
 
 export const DEFAULT_PUBLIC_PLANS: Record<SaasPlanId, PublicPlanConfig> = {
   free: {
@@ -80,21 +120,21 @@ export const DEFAULT_PUBLIC_PLANS: Record<SaasPlanId, PublicPlanConfig> = {
     id: 'day_pass',
     name: 'Pay Per File',
     tagline: 'Pay once, process one file. Pay again for your next file.',
-    monthlyPriceUsd: 5,
+    monthlyPriceUsd: PAY_PER_FILE_GLOBAL_PRICE_USD,
     billingInterval: 'day',
     monthlyInputTokens: 10_000,
     monthlyOutputTokens: 2_000,
     dailyFileLimit: 1,
     monthlyFileLimit: null,
     isPopular: false,
-    allowPdfDocxExport: false,
+    allowPdfDocxExport: true,
     maxFileSizeMb: 10,
     features: [
-      '$5 USD One-Time Payment Per File',
+      'Only 1 File Access Per One-Time Payment',
       'No Subscription — Never Auto-Renewed',
+      'PDF Upload & PDF Download Available',
       'AI Cleaning, Analysis & Before/After Preview',
       'CSV and Excel Upload & Secure Download',
-      'Pay Again Only When You Need Another File',
     ],
   },
   small: {
@@ -294,6 +334,8 @@ export interface UserBillingSnapshot {
   referralRewardGranted: boolean;
   paymentProviderConfigured: boolean;
   aiGloballyPaused: boolean;
+  detectedRegion?: SpecialOfferRegion;
+  payPerFileOffer?: RegionalPayPerFileOffer;
   recentUsage: PublicUsageRecord[];
   recentPayments: PublicPaymentRecord[];
 }
@@ -343,9 +385,10 @@ export interface PayPerFileJobSummary {
   id: string;
   uid: string;
   fileName: string;
-  fileType: 'csv' | 'xlsx';
+  fileType: 'csv' | 'xlsx' | 'pdf';
   fileSize: number;
   priceUsd: number;
+  region?: SpecialOfferRegion;
   currency: string;
   paymentStatus: PayPerFilePaymentStatus;
   processingStatus: PayPerFileProcessingStatus;

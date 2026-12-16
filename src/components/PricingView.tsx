@@ -13,18 +13,23 @@ import {
   Loader2,
   ShieldCheck,
   Sparkles,
+  Tag,
   XCircle,
 } from 'lucide-react';
 import type { UserProfile } from '../types';
 import {
+  getPayPerFileOfferForRegion,
   normalizePlanId,
   type PublicPlanConfig,
+  type RegionalPayPerFileOffer,
   type SaasPlanId,
+  type SpecialOfferRegion,
   type UserBillingSnapshot,
 } from '../shared/saasPlans';
 import {
   cancelActiveSubscription,
   createPlanCheckoutSession,
+  detectBrowserRegionHint,
   fetchPublicPlans,
   getFallbackPublicPlans,
 } from '../services/saasService';
@@ -78,7 +83,14 @@ export function PricingView({
   onSelectPlanUnauthenticated,
   variant = 'dashboard',
 }: PricingViewProps) {
-  const [plans, setPlans] = useState<PublicPlanConfig[]>(() => getFallbackPublicPlans());
+  const initialRegion = billing?.detectedRegion ?? detectBrowserRegionHint();
+  const [plans, setPlans] = useState<PublicPlanConfig[]>(() =>
+    getFallbackPublicPlans(initialRegion)
+  );
+  const [detectedRegion, setDetectedRegion] = useState<SpecialOfferRegion>(initialRegion);
+  const [payPerFileOffer, setPayPerFileOffer] = useState<RegionalPayPerFileOffer>(() =>
+    billing?.payPerFileOffer ?? getPayPerFileOfferForRegion(initialRegion)
+  );
   const [loadingPlans, setLoadingPlans] = useState(true);
   const [busyPlanId, setBusyPlanId] = useState<SaasPlanId | null>(null);
   const [isCanceling, setIsCanceling] = useState(false);
@@ -94,8 +106,15 @@ export function PricingView({
     let active = true;
     void fetchPublicPlans()
       .then((res) => {
-        if (active && res.plans.length > 0) {
+        if (!active) return;
+        if (res.plans.length > 0) {
           setPlans(res.plans);
+        }
+        if (res.detectedRegion) {
+          setDetectedRegion(res.detectedRegion);
+        }
+        if (res.payPerFileOffer) {
+          setPayPerFileOffer(res.payPerFileOffer);
         }
       })
       .finally(() => {
@@ -113,6 +132,11 @@ export function PricingView({
       : null;
 
   const isPublicMode = variant === 'public' || !user;
+
+  const effectiveRegion = billing?.detectedRegion ?? detectedRegion;
+  const effectiveOffer = billing?.payPerFileOffer ?? payPerFileOffer;
+  const singleFilePriceUsd = effectiveOffer.priceUsd;
+  const isIndiaOffer = effectiveRegion === 'IN';
 
   const handleChoosePlan = async (plan: PublicPlanConfig) => {
     setFeedback(null);
@@ -140,8 +164,7 @@ export function PricingView({
       setFeedback({
         type: 'info',
         title: 'Switch to Free Plan',
-        message:
-          'To move from a monthly paid subscription back to the Free Plan, cancel your active subscription below. If you are on a $5 Day Pass, it automatically returns to Free after 24 hours.',
+        message: `To move from a monthly paid subscription back to the Free Plan, cancel your active subscription below. If you used the $${singleFilePriceUsd} Pay Per File pass, it expires after 1 file with zero recurring billing.`,
       });
       return;
     }
@@ -219,7 +242,7 @@ export function PricingView({
                 Data Clean AI Pricing Plans
               </h1>
               <p className="mt-1.5 text-sm text-indigo-100 leading-relaxed">
-                Start with <strong>1 free file</strong>, use our <strong>$5 per file one-time payment</strong> (<em>Pay once, process one file. Pay again for your next file.</em>), or subscribe monthly for <strong>2 files/day</strong> resetting at 12:00 AM Asia/Kolkata.
+                Start with <strong>1 free file</strong>, process <strong>1 PDF, CSV, or Excel file for ${singleFilePriceUsd}</strong> (<em>Pay once, process one file. Pay again for your next file.</em>), or subscribe monthly for <strong>2 files/day</strong> resetting at 12:00 AM Asia/Kolkata.
               </p>
               <div className="mt-3.5 flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs font-medium text-blue-100">
                 <span className="inline-flex items-center gap-1.5">
@@ -228,7 +251,7 @@ export function PricingView({
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-cyan-300" />
-                  $5 Per File One-Time &amp; 12:00 AM IST Reset
+                  ${singleFilePriceUsd} Single-File Pass (PDF, CSV &amp; Excel)
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <FileSpreadsheet className="w-3.5 h-3.5 text-cyan-300" />
@@ -304,26 +327,28 @@ export function PricingView({
         </div>
       )}
 
-      {/* Six Subscription & Per-Day Pass Plan Cards */}
+      {/* Six Subscription & Single-File Plan Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 items-stretch">
         {plans.map((plan) => {
           const isCurrent = !isPublicMode && currentPlanId === plan.id;
           const isDayPass = plan.id === 'day_pass' || plan.billingInterval === 'day';
+          const effectiveCardPriceUsd = isDayPass ? singleFilePriceUsd : plan.monthlyPriceUsd;
+          const showIndiaSpecialBadge = isDayPass && isIndiaOffer && effectiveOffer.originalPriceUsd !== null;
           const canRepurchaseDayPass =
             isCurrent && isDayPass && (billing?.dailyFilesRemaining ?? 1) === 0;
           const isPopular = Boolean(plan.isPopular);
           const isBusy = busyPlanId === plan.id;
-          const isPaid = plan.monthlyPriceUsd > 0;
+          const isPaid = effectiveCardPriceUsd > 0;
           const priceSuffix =
             plan.billingInterval === 'day'
-              ? 'per file (one-time)'
+              ? 'per file (1 file access)'
               : plan.billingInterval === 'free'
                 ? 'one-time'
                 : '/month';
           const tokenSuffix = isDayPass ? '/file' : '/mo';
           const fileLimitLabel =
             isDayPass
-              ? '1 file per $5 payment'
+              ? `1 file only ($${effectiveCardPriceUsd})`
               : plan.dailyFileLimit !== null
                 ? `${plan.dailyFileLimit} ${plan.dailyFileLimit === 1 ? 'file' : 'files'}/day`
                 : `${plan.monthlyFileLimit ?? 1} ${(plan.monthlyFileLimit ?? 1) === 1 ? 'file' : 'files'} total`;
@@ -369,12 +394,23 @@ export function PricingView({
                   {isDayPass && !isPopular && (
                     <span
                       className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md ${
-                        isPublicMode
-                          ? 'bg-emerald-400/20 text-emerald-200 border border-emerald-400/40'
-                          : 'bg-emerald-600 text-white'
+                        showIndiaSpecialBadge
+                          ? isPublicMode
+                            ? 'bg-amber-400/20 text-amber-200 border border-amber-400/40'
+                            : 'bg-amber-500 text-slate-950'
+                          : isPublicMode
+                            ? 'bg-emerald-400/20 text-emerald-200 border border-emerald-400/40'
+                            : 'bg-emerald-600 text-white'
                       }`}
                     >
-                      $5 One-Time Per File
+                      {showIndiaSpecialBadge ? (
+                        <>
+                          <Tag className="w-3 h-3" />
+                          <span>SPECIAL OFFER</span>
+                        </>
+                      ) : (
+                        <span>1 File Access Only</span>
+                      )}
                     </span>
                   )}
                 </div>
@@ -384,7 +420,7 @@ export function PricingView({
                     isPublicMode ? 'text-white' : 'text-slate-900'
                   }`}
                 >
-                  {plan.name}
+                  {showIndiaSpecialBadge ? 'India Special Offer' : plan.name}
                 </h2>
                 <p
                   className={`mt-1 text-xs leading-relaxed ${
@@ -395,22 +431,73 @@ export function PricingView({
                 </p>
 
                 {/* Price */}
-                <div className="mt-4 flex items-baseline gap-1.5">
-                  <span
-                    className={`text-3xl font-extrabold font-mono tabular-nums ${
-                      isPublicMode ? 'text-white' : 'text-slate-900'
-                    }`}
-                  >
-                    ${plan.monthlyPriceUsd}
-                  </span>
-                  <span
-                    className={`text-xs font-medium ${
-                      isPublicMode ? 'text-slate-300' : 'text-slate-500'
-                    }`}
-                  >
-                    {priceSuffix}
-                  </span>
-                </div>
+                {showIndiaSpecialBadge ? (
+                  <div className="mt-4 space-y-1">
+                    <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                      <div>
+                        <span
+                          className={`block text-[10px] font-semibold uppercase tracking-wide ${
+                            isPublicMode ? 'text-slate-400' : 'text-slate-500'
+                          }`}
+                        >
+                          Original Price
+                        </span>
+                        <span className="text-lg font-bold font-mono tabular-nums line-through text-slate-400">
+                          ${effectiveOffer.originalPriceUsd}
+                        </span>
+                      </div>
+                      <div>
+                        <span
+                          className={`block text-[10px] font-bold uppercase tracking-wide ${
+                            isPublicMode ? 'text-emerald-300' : 'text-emerald-700'
+                          }`}
+                        >
+                          Offer Price
+                        </span>
+                        <div className="flex items-baseline gap-1.5">
+                          <span
+                            className={`text-3xl font-extrabold font-mono tabular-nums ${
+                              isPublicMode ? 'text-white' : 'text-slate-900'
+                            }`}
+                          >
+                            ${effectiveCardPriceUsd}
+                          </span>
+                          <span
+                            className={`text-xs font-medium ${
+                              isPublicMode ? 'text-slate-300' : 'text-slate-500'
+                            }`}
+                          >
+                            {priceSuffix}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <p
+                      className={`text-[11px] font-semibold ${
+                        isPublicMode ? 'text-amber-300' : 'text-amber-700'
+                      }`}
+                    >
+                      Limited Time Offer · PDF upload &amp; download available
+                    </p>
+                  </div>
+                ) : (
+                  <div className="mt-4 flex items-baseline gap-1.5">
+                    <span
+                      className={`text-3xl font-extrabold font-mono tabular-nums ${
+                        isPublicMode ? 'text-white' : 'text-slate-900'
+                      }`}
+                    >
+                      ${effectiveCardPriceUsd}
+                    </span>
+                    <span
+                      className={`text-xs font-medium ${
+                        isPublicMode ? 'text-slate-300' : 'text-slate-500'
+                      }`}
+                    >
+                      {priceSuffix}
+                    </span>
+                  </div>
+                )}
 
                 {/* Exact Quotas Block (Input Tokens, Output Tokens, Daily/Total File Limit) */}
                 <div
@@ -516,7 +603,7 @@ export function PricingView({
                       <>
                         <span>
                           {isDayPass
-                            ? 'Pay $5 & Process One File'
+                            ? `Pay $${effectiveCardPriceUsd} & Process One File`
                             : isPublicMode
                               ? `Choose ${plan.name}`
                               : isPaid
@@ -544,10 +631,17 @@ export function PricingView({
       >
         <div className="space-y-1">
           <p className={`font-semibold ${isPublicMode ? 'text-white' : 'text-slate-900'}`}>
-            File Allowance, Per-Day Pass &amp; Referral Bonus Rules
+            File Allowance, Single-File Access &amp; Referral Bonus Rules
           </p>
           <p className="text-xs leading-relaxed">
-            The <strong>Free ($0)</strong> plan includes <strong>1 file total</strong> (one-time allowance, not per month). Need just one file today? Choose the <strong>$5 Day Pass</strong> per-day buy option (<strong>1 file</strong>, valid 24 hours, no recurring fee). Monthly plans (Small, Medium, Long, Very Long) allow <strong>2 files/day</strong> resetting at <strong>12:00 AM Asia/Kolkata</strong>. Plus, when a friend you refer uses <strong>2 files</strong>, you receive <strong>+1 bonus file</strong> (one-time per friend).
+            The <strong>Free ($0)</strong> plan includes <strong>1 file total</strong> (one-time allowance, not per month). Need just one file? Choose the{' '}
+            <strong>
+              ${singleFilePriceUsd} Pay Per File
+              {isIndiaOffer && effectiveOffer.originalPriceUsd
+                ? ` (India Special Offer, Original $${effectiveOffer.originalPriceUsd})`
+                : ''}
+            </strong>{' '}
+            option for <strong>only 1 file access</strong> (PDF, CSV &amp; Excel upload/download supported, no recurring fee). Monthly plans (Small, Medium, Long, Very Long) allow <strong>2 files/day</strong> resetting at <strong>12:00 AM Asia/Kolkata</strong>. Plus, when a friend you refer uses <strong>2 files</strong>, you receive <strong>+1 bonus file</strong> (one-time per friend).
           </p>
         </div>
         {!isPublicMode && onGoToReferrals && (
@@ -643,7 +737,7 @@ export function PricingView({
 
             {billing.planId === 'day_pass' && billing.subscriptionStatus === 'active' && (
               <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
-                Your <strong>$5 Day Pass</strong> is a one-time per-day pass and will not auto-renew. It automatically ends after 24 hours.
+                Your <strong>${billing.monthlyPriceUsd} Single-File Pass</strong> unlocks <strong>only 1 file access</strong> (with PDF, CSV &amp; Excel upload/download) and never auto-renews.
               </div>
             )}
 
